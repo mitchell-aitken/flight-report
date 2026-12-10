@@ -1,6 +1,6 @@
 # Flight Report V2
 
-**Open the app:** https://mitchell-aitken.github.io/flight-report-v2/
+**Open the app:** https://mitchell-aitken.github.io/flight-report/
 
 A web version of `csvmerge.py`. It fills an Ovintiv flight-report template from the tablet Excel files and writes one row per leak. It runs entirely in your browser: the files you pick are read on your computer and are never uploaded.
 
