@@ -30,10 +30,11 @@ Read the on-screen log before you close the page. Click **Save Log** to keep a c
 - If the same leak shows up in more than one file, one copy is kept: the row with more filled cells.
 - Rewrites known tablet words to the Validation-sheet dropdown spelling. A value that is not on the list is left blank and written to the log.
 - Sets End Time of Survey to the detection time plus 2 minutes.
-- Copies PICTURE and VIDEO hyperlinks onto Image URL and Video URL.
+- Copies PICTURE and VIDEO hyperlinks onto Image URL and Video URL, and makes every link start with `https://championx.sharepoint.com/sites/...` so it does not break: the `/:v:/r` or `/:i:/r` part SharePoint adds to copied links is removed, `championx-my.sharepoint.com` becomes `championx.sharepoint.com`, and `http` becomes `https`. A cell that holds a link as plain text gets it as a hyperlink. Links that still cannot start that way (sharing links with `/:v:/s/`, personal OneDrive links, other sites) are kept and listed in the log as warnings.
 - Fills the columns a finished report always has but the tablet does not record, only where the cell is still empty:
   - **Flare Pilot Lit?**: "N/A - No Control Device(s) On-Site" when Number of Flares is 0. Otherwise Yes or No from the tablet's Lit/Unlit, or from HSE Notes / Flyover Notes that say "flare lit" or "flare not lit". One site gets one answer on all its rows.
-  - **Number of Flares**: the site's count from the tablet; 1 when only the notes mention a flare; otherwise 0.
+  - **Number of Tanks**: 0 when the tablet left it blank.
+  - **Number of Flares**: the site's count from the tablet; 1 when the tablet left it blank but the notes say a flare is lit or not lit; otherwise 0.
   - **Any Tank Hatches Fully Open?**: No, or "N/A - No Tanks On-Site" when Number of Tanks is 0. (Open Tank on the tablet still makes it Yes.)
   - **HSE Observations**: No.
   - **Are Any Uncontrolled Emissions From Control Devices Visible With The OGI camera?**: Yes on Leak rows, No on Vent and No Emission rows.

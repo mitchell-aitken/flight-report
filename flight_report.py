@@ -712,6 +712,51 @@ class FlightReportV2:
         self.log(f"Kept {replaced} link(s) to other workbooks exactly as in the template.")
         return out.getvalue()
 
+    SHAREPOINT_SITES = "https://championx.sharepoint.com/sites/"
+
+    @classmethod
+    def normalize_media_url(cls, url):
+        """Return (url, problem). Links become https://championx.sharepoint.com/sites/...
+
+        Drops the /:v:/r or /:i:/r redirect prefix SharePoint adds to copied
+        links, fixes the OneDrive host (championx-my) and http. problem is a
+        short reason when the link still does not start with the standard prefix.
+        """
+        if url is None:
+            return None, None
+        text = str(url).strip()
+        if not text:
+            return None, None
+        text = re.sub(r"^http://", "https://", text, flags=re.I)
+        text = re.sub(r"^https://championx-my\.sharepoint\.com", "https://championx.sharepoint.com", text, flags=re.I)
+        text = re.sub(r"^https://championx\.sharepoint\.com", "https://championx.sharepoint.com", text, flags=re.I)
+        text = re.sub(r"^(https://championx\.sharepoint\.com)/:[a-z]:/r/", r"\1/", text, flags=re.I)
+        if text.startswith(cls.SHAREPOINT_SITES):
+            return text, None
+        if re.match(r"^https://championx\.sharepoint\.com/:[a-z]:/s/", text, re.I):
+            return text, "is a sharing link (/:x:/s/), not a file link"
+        if re.match(r"^https://championx\.sharepoint\.com/personal/", text, re.I):
+            return text, "points to a personal OneDrive, not the team site"
+        if not re.match(r"^https?://", text, re.I):
+            return None, "is not a web link"
+        return text, "is not on championx.sharepoint.com/sites"
+
+    def _media_link(self, record, res_name, source_label):
+        """Normalized link for a PICTURE or VIDEO cell, from its hyperlink or its text."""
+        raw = record["hyperlinks"].get(res_name)
+        if not raw:
+            value = record["values"].get(res_name)
+            if isinstance(value, str) and re.match(r"^\s*https?://", value, re.I):
+                raw = value
+        if not raw:
+            return None
+        url, problem = self.normalize_media_url(raw)
+        if url and url != raw:
+            self._links_fixed = getattr(self, "_links_fixed", 0) + 1
+        if problem:
+            self.log(f"{source_label} Site # '{record['site_key']}': {res_name} link {problem}: {str(raw)[:120]}", "WARNING")
+        return url
+
     # ── Results folder ────────────────────────────────────────────────
     def _flight_v2_signature(self, site_key, values):
         """Identity of one detection, so the same leak in two files is kept once."""
@@ -910,6 +955,10 @@ class FlightReportV2:
             if isinstance(value, date) and not isinstance(value, datetime):
                 written.number_format = "mm/dd/yyyy"
             target_url = record["all_links"].get(res_header)
+            if target_url and res_header.strip().upper() in ("PICTURE", "VIDEO"):
+                target_url, problem = self.normalize_media_url(target_url)
+                if problem:
+                    self.log(f"{source_label}: {res_header} link {problem}", "WARNING")
             if target_url:
                 written.hyperlink = Hyperlink(ref=written.coordinate, target=target_url)
                 written.font = openpyxl.styles.Font(color="0563C1", underline="single")
@@ -1113,6 +1162,8 @@ class FlightReportV2:
                     if n is not None:
                         site_flares = n if site_flares is None else max(site_flares, n)
             for row in rows:
+                if tanks_c is not None and empty(row, tanks_c):
+                    put(row, tanks_c, "Number of Tanks", 0)
                 if flares_c is not None and empty(row, flares_c):
                     if site_flares is not None:
                         guess = site_flares
@@ -1209,6 +1260,7 @@ class FlightReportV2:
         """
         self.log("Starting Flight Report V2 merge...")
         self._template_bytes = template_bytes
+        self._links_fixed = 0
 
         if not template_name or template_bytes is None:
             self.log("Error: The Flight Report template must be selected.", "ERROR")
@@ -1470,7 +1522,7 @@ class FlightReportV2:
                     if written is None:
                         continue
                     if res_name in ("PICTURE", "VIDEO"):
-                        target_url = record["hyperlinks"].get(res_name)
+                        target_url = self._media_link(record, res_name, source_label)
                         if target_url:
                             written.hyperlink = Hyperlink(
                                 ref=written.coordinate, target=target_url
@@ -1551,6 +1603,8 @@ class FlightReportV2:
                 self.log(f"Columns filled by name: {', '.join(sorted(legacy_state['columns'])) or 'none'}")
                 if kmz_bytes is not None:
                     self.log(f"Added KMZ coordinates to {legacy_state['coords']} rows")
+            if getattr(self, "_links_fixed", 0):
+                self.log(f"Picture/video links changed to start with {self.SHAREPOINT_SITES}: {self._links_fixed}")
             self.log("Populate statistics:")
             self.log(f"  Matched detections:              {matched}")
             self.log(f"  Extra leak rows appended:        {appended}")
