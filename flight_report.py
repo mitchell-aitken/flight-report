@@ -459,6 +459,76 @@ class FlightReportV2:
         except (OSError, zipfile.BadZipFile, KeyError, UnicodeDecodeError):
             return False, xlsx_bytes
 
+    @staticmethod
+    def _external_link_parts(archive):
+        """External link part paths, in the order workbook.xml lists them."""
+        try:
+            workbook_xml = archive.read("xl/workbook.xml").decode("utf-8")
+            rels_xml = archive.read("xl/_rels/workbook.xml.rels").decode("utf-8")
+        except KeyError:
+            return []
+        block = re.search(r"<(?:\w+:)?externalReferences\b.*?</(?:\w+:)?externalReferences>", workbook_xml, re.S)
+        if not block:
+            return []
+        parts = []
+        for rid in re.findall(r'<(?:\w+:)?externalReference\b[^>]*\bid="([^"]+)"', block.group(0)):
+            rel = re.search(rf'<Relationship\b[^>]*Id="{re.escape(rid)}"[^>]*>', rels_xml)
+            target = re.search(r'Target="([^"]+)"', rel.group(0)) if rel else None
+            if not target:
+                parts.append(None)
+                continue
+            t = target.group(1)
+            if t.startswith("/"):
+                t = t[1:]
+            elif not t.startswith("xl/"):
+                t = "xl/" + t
+            parts.append(t)
+        return parts
+
+    def _restore_external_links(self, template_bytes, out_bytes):
+        """Copy the template's external-link parts into the saved file unchanged.
+
+        openpyxl rewrites the cached values of links to other workbooks, and
+        Excel then reports 'Repaired Records: External formula reference'.
+        """
+        try:
+            with zipfile.ZipFile(io.BytesIO(template_bytes)) as tz:
+                t_parts = self._external_link_parts(tz)
+                if not t_parts:
+                    return out_bytes
+                t_files = {n: tz.read(n) for n in tz.namelist()}
+            with zipfile.ZipFile(io.BytesIO(out_bytes)) as oz:
+                o_parts = self._external_link_parts(oz)
+                infos = oz.infolist()
+                payloads = {i.filename: oz.read(i.filename) for i in infos}
+        except (OSError, zipfile.BadZipFile, UnicodeDecodeError):
+            return out_bytes
+        if len(t_parts) != len(o_parts):
+            self.log("External links in the template could not be matched; left as openpyxl wrote them.", "WARNING")
+            return out_bytes
+
+        def rels_of(part):
+            folder, name = part.rsplit("/", 1)
+            return f"{folder}/_rels/{name}.rels"
+
+        replaced = 0
+        for t_part, o_part in zip(t_parts, o_parts):
+            if not t_part or not o_part or t_part not in t_files or o_part not in payloads:
+                continue
+            payloads[o_part] = t_files[t_part]
+            t_rels, o_rels = rels_of(t_part), rels_of(o_part)
+            if t_rels in t_files and o_rels in payloads:
+                payloads[o_rels] = t_files[t_rels]
+            replaced += 1
+        if not replaced:
+            return out_bytes
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zw:
+            for info in infos:
+                zw.writestr(info, payloads[info.filename])
+        self.log(f"Kept {replaced} link(s) to other workbooks exactly as in the template.")
+        return out.getvalue()
+
     # ── Results folder ────────────────────────────────────────────────
     def _flight_v2_signature(self, site_key, values):
         """Identity of one detection, so the same leak in two files is kept once."""
@@ -954,6 +1024,7 @@ class FlightReportV2:
         Raises MergeError for problems the desktop app showed in an error box.
         """
         self.log("Starting Flight Report V2 merge...")
+        self._template_bytes = template_bytes
 
         if not template_name or template_bytes is None:
             self.log("Error: The Flight Report template must be selected.", "ERROR")
@@ -1315,6 +1386,9 @@ class FlightReportV2:
                     self.log("Flyover Notes dropdown was already present after save.")
                 else:
                     self.log("Could not restore the Flyover Notes dropdown.", "WARNING")
+
+            if getattr(self, "_template_bytes", None):
+                data = self._restore_external_links(self._template_bytes, data)
 
             success_msg = (
                 f"Flight Report V2 populated successfully! "
