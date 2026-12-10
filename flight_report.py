@@ -18,6 +18,188 @@ import openpyxl
 from openpyxl.worksheet.hyperlink import Hyperlink
 
 
+# ── Flight Report V2 template layout (from the October 2026 final report) ──
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.workbook.defined_name import DefinedName
+from openpyxl.worksheet.datavalidation import DataValidation
+from openpyxl.utils import get_column_letter
+
+V2_HEADERS = [
+    "FID", "Facility_ID", "Site Name", "Inspection Type", "Area", "Site Latitude",
+    "Site Longitude", "Facility Type", "Detection Date", "Detection Time",
+    "End Time of Survey", "Detection Type", "Magnitude", "Persistence", "Equipment",
+    "Component", "Any Tank Hatches Fully Open?", "Flare Pilot Lit?",
+    "Are Any Uncontrolled Emissions From Control Devices Visible With The OGI camera?",
+    "HSE Observations", "HSE Notes", "Flyover Notes", "Number of Tanks", "Number of Flares",
+    "Image URL", "Video URL", "Was Daily Verification Check Complete?",
+    "Monitoring Instrument Used", "Technician Name", "Wind Speed (Knots)",
+    "Temperature (F)", "Weather Conditions",
+]
+
+V2_WIDTHS = [16.1, 16.1, 27.4, 48.4, 41.4, 24.6, 17.4, 14.4, 19.6, 18.4, 26.9, 17.6, 18.1,
+          14.6, 14.9, 16.4, 30.0, 44.4, 77.6, 25.0, 34.4, 45.6, 21.0, 25.4, 33.6, 47.1,
+          37.0, 27.4, 20.9, 19.6, 22.9, 22.4]
+
+# Highlighted columns in the final report.
+V2_YELLOW = {"Any Tank Hatches Fully Open?", "Flare Pilot Lit?",
+          "Are Any Uncontrolled Emissions From Control Devices Visible With The OGI camera?",
+          "Number of Tanks", "Number of Flares", "Image URL", "Video URL",
+          "Monitoring Instrument Used", "Technician Name", "Wind Speed (Knots)",
+          "Temperature (F)", "Weather Conditions"}
+
+# Validation sheet: column letter → (defined name or None, values). Same as the final report.
+V2_VALIDATION = {
+    "A": ("YesNo", ["Yes", "No"]),
+    "B": ("Facility_type", ["Well Site", "Battery", "Compressor Station", "Other"]),
+    "C": ("Weather_Conditions", ["Sunny", "Cloudy"]),
+    "D": ("Emission_Type", ["Leak", "Vent", "No Emission"]),
+    "E": ("Size", ["Large", "Medium", "Small"]),
+    "F": ("Persistence", ["Persistent", "Intermittent"]),
+    "G": ("Tank_Hatches", ["Yes", "No", "N/A - No Tanks On-Site"]),
+    "H": ("Flare_Unlit", ["Yes", "No", "N/A - No Control Device(s) On-Site"]),
+    "I": ("Equipment", ["Tank - Oil", "Tank - PVRV", "Flare/Combustor", "Piping",
+                        "Engine/Compr/Gen", "Separator", "Line Heater", "Pump", "Wellhead"]),
+    "J": ("Component", ["Hatch", "PRV", "Connector", "Flange", "Pump Seal", "Valve", "Other"]),
+    "K": ("Instrument", ["GSS 512"]),
+    "L": ("InspectionType", ["Required", "Voluntary"]),
+    "M": (None, ["Required LDAR", "Voluntary LDAR", "Voluntary OOOO", "Voluntary OOOOa",
+                 "Voluntary OOOOb"]),
+    "N": ("Control_Device_Emissions", ["Yes", "No", "N/A - No Control Device(s) On-Site"]),
+}
+
+# Report column → defined name for its dropdown.
+V2_DROPDOWNS = {
+    "Inspection Type": "InspectionType",
+    "Facility Type": "Facility_type",
+    "Detection Type": "Emission_Type",
+    "Magnitude": "Size",
+    "Persistence": "Persistence",
+    "Equipment": "Equipment",
+    "Component": "Component",
+    "Any Tank Hatches Fully Open?": "Tank_Hatches",
+    "Flare Pilot Lit?": "Flare_Unlit",
+    "Are Any Uncontrolled Emissions From Control Devices Visible With The OGI camera?": "Control_Device_Emissions",
+    "Was Daily Verification Check Complete?": "YesNo",
+    "Monitoring Instrument Used": "Instrument",
+    "Weather Conditions": "Weather_Conditions",
+}
+
+# Site-list header (normalized) → report column.
+SITE_LIST_ALIASES = {
+    "fid": "FID",
+    "facility id": "Facility_ID",
+    "facility_id": "Facility_ID",
+    "facilityid": "Facility_ID",
+    "name": "Site Name",
+    "site name": "Site Name",
+    "field": "Inspection Type",
+    "inspection type": "Inspection Type",
+    "area": "Area",
+    "latitude": "Site Latitude",
+    "site latitude": "Site Latitude",
+    "longitude": "Site Longitude",
+    "site longitude": "Site Longitude",
+    "facility type": "Facility Type",
+}
+
+
+def _norm(text):
+    return re.sub(r"\s+", " ", str(text or "").strip()).lower()
+
+
+def _snap_list(value, allowed):
+    if value is None:
+        return None
+    key = _norm(value)
+    for item in allowed:
+        if _norm(item) == key:
+            return item
+    return str(value).strip()
+
+
+
+def is_site_list_header(text):
+    return _norm(text) in ("facility id", "facility_id", "facilityid")
+
+
+def build_v2_template(src, facility_type="Battery"):
+    """Flight Report V2 workbook built from an Ovintiv site-list worksheet.
+
+    Returns (workbook, number of sites, report columns the list did not have).
+    """
+    src_cols = {}
+    for c in src[1]:
+        target = SITE_LIST_ALIASES.get(_norm(c.value))
+        if target and target not in src_cols:
+            src_cols[target] = c.column
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Data Collection"
+    val = wb.create_sheet("Validation")
+
+    for letter, (name, items) in V2_VALIDATION.items():
+        for i, item in enumerate(items, 1):
+            val[f"{letter}{i}"] = item
+        if name:
+            ref = f"Validation!${letter}$1:${letter}${len(items)}" if len(items) > 1 else f"Validation!${letter}$1"
+            wb.defined_names[name] = DefinedName(name, attr_text=ref)
+        val.column_dimensions[letter].width = max(12, max(len(x) for x in items) + 2)
+
+    thin = Side(style="thin")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    yellow = PatternFill("solid", fgColor="FFFFFF00")
+    center = Alignment(horizontal="center", vertical="center")
+
+    for idx, header in enumerate(V2_HEADERS, 1):
+        cell = ws.cell(1, idx, header)
+        cell.font = Font(name="Calibri", size=11, bold=True)
+        cell.alignment = center
+        cell.border = border
+        if header in V2_YELLOW:
+            cell.fill = yellow
+        ws.column_dimensions[get_column_letter(idx)].width = V2_WIDTHS[idx - 1]
+
+    out_row = 2
+    sites = 0
+    for r in range(2, src.max_row + 1):
+        fid = src.cell(r, src_cols["FID"]).value if "FID" in src_cols else None
+        fac = src.cell(r, src_cols["Facility_ID"]).value if "Facility_ID" in src_cols else None
+        if fid in (None, "") and fac in (None, ""):
+            continue
+        values = {}
+        for header, col in src_cols.items():
+            v = src.cell(r, col).value
+            if isinstance(v, str):
+                v = v.strip()
+            values[header] = v
+        values["Inspection Type"] = _snap_list(values.get("Inspection Type"), V2_VALIDATION["L"][1])
+        if not values.get("Facility Type"):
+            values["Facility Type"] = facility_type
+        values["Facility Type"] = _snap_list(values["Facility Type"], V2_VALIDATION["B"][1])
+        for idx, header in enumerate(V2_HEADERS, 1):
+            cell = ws.cell(out_row, idx, values.get(header))
+            cell.alignment = center
+            cell.border = border
+            if header in V2_YELLOW:
+                cell.fill = yellow
+        out_row += 1
+        sites += 1
+
+    last = get_column_letter(len(V2_HEADERS))
+    ws.auto_filter.ref = f"A1:{last}{max(out_row - 1, 1)}"
+    for header, name in V2_DROPDOWNS.items():
+        letter = get_column_letter(V2_HEADERS.index(header) + 1)
+        dv = DataValidation(type="list", formula1=name, allow_blank=True, showErrorMessage=True)
+        dv.add(f"{letter}2:{letter}1048576")
+        ws.add_data_validation(dv)
+
+    missing = [h for h in ("FID", "Facility_ID", "Site Name", "Inspection Type", "Area",
+                           "Site Latitude", "Site Longitude") if h not in src_cols]
+    return wb, sites, missing
+
+
+
 class MergeError(Exception):
     """A problem the desktop app showed in an error box."""
 
@@ -104,6 +286,7 @@ class FlightReportV2:
             't connection': 'Connector',
             'prv': 'PRV',
             'other': 'Other',
+            'tank vent': 'Other',
         },
     }
 
@@ -845,8 +1028,9 @@ class FlightReportV2:
         canonical, status = self._snap_dropdown(value, allowed, {})
         return canonical if status in ("match", "synonym") else None
 
-    _FLARE_NOT_LIT = re.compile(r"flare\s*(?:is\s*)?(?:not|un)\s*-?\s*lit|\bunlit\b|flare\s*out\b", re.I)
-    _FLARE_LIT = re.compile(r"flare\s*(?:is\s*)?lit", re.I)
+    _FLARE_NOT_LIT = re.compile(
+        r"flares?\s*(?:is\s*|are\s*)?(?:not|un)\s*-?\s*lit|\bunlit\b|flares?\s*(?:is\s*|are\s*)?out\b", re.I)
+    _FLARE_LIT = re.compile(r"flares?\s*(?:is\s*|are\s*)?lit", re.I)
 
     def _flare_state_from_notes(self, ws, headers, rows):
         """'Yes' or 'No' when HSE Notes or Flyover Notes say the flare is lit or not."""
@@ -1011,7 +1195,7 @@ class FlightReportV2:
         if not hasattr(worksheet, "max_column"):
             return False  # chart sheets
         headers = FlightReportV2._header_map(worksheet)
-        return "FID" in headers and "Facility_ID" in headers
+        return "FID" in headers and any(is_site_list_header(h) for h in headers)
 
     # ── Main merge ────────────────────────────────────────────────────
     def populate(self, template_name, template_bytes, result_files, kmz_selected=False, kmz_name=None, kmz_bytes=None, flight_details=None):
@@ -1045,6 +1229,27 @@ class FlightReportV2:
         except Exception:
             preloaded, legacy = None, False
 
+        # An Ovintiv site list (NAME, FIELD, LATITUDE, ... or Date, Time,
+        # Equipment_Type, ...) is turned into the V2 report layout first, so
+        # every report comes out like the final report.
+        converted = legacy
+        if legacy:
+            site_ws = preloaded[pre_sheet]
+            built, site_count, missing = build_v2_template(site_ws)
+            buffer = io.BytesIO()
+            built.save(buffer)
+            template_bytes = buffer.getvalue()
+            self._template_bytes = template_bytes
+            preloaded = openpyxl.load_workbook(io.BytesIO(template_bytes))
+            legacy = False
+            self.log(
+                f"'{template_name}' is a site list, not a V2 template. Built the V2 report layout "
+                f"from its {site_count} sites (Data Collection and Validation sheets, dropdowns). "
+                "Facility Type is set to Battery."
+            )
+            if missing:
+                self.log("Not in the site list, left blank: " + ", ".join(missing), "WARNING")
+
         self.log("Date filter is not used. Every date in the results folder is included.")
 
         if kmz_selected and not legacy:
@@ -1066,7 +1271,7 @@ class FlightReportV2:
                 x14_ext = None
             if x14_ext:
                 self.log("Captured Flyover Notes dropdown from the template.")
-            else:
+            elif not converted:
                 self.log("Flyover Notes extension dropdown was not found in the template.", "WARNING")
 
             self.log(f"Loading template: {template_name}")

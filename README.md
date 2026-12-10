@@ -14,7 +14,7 @@ The window has three boxes. Only the template is required.
 
 - **Flight Report Template (V2).** The Ovintiv Excel template (.xlsx or .xlsm).
 - **Results Folder.** A folder of tablet workbooks for this report. Every date in the folder is included. If the folder is empty (or you skip this box), the template is still saved, with no detections filled in, and the log says so. Only files directly inside the folder are read, not subfolders. Your browser may ask you to confirm that the site can read the folder; it is only read locally.
-- **KMZ File.** Optional. With a V2 template, leave this empty: that report does not use KMZ coordinates. With an older template that has Source Latitude and Source Longitude columns (see below), each tablet row's Pin # is looked up in the KMZ and its coordinates go into those columns.
+- **KMZ File.** Leave this empty. This report does not write KMZ coordinates into the site latitude or longitude.
 
 Under **Flight Details**, enter the technician, wind speed, temperature and weather for the flight, and check the instrument and daily verification answers. They go on every filled row. The page remembers them in your browser for next time, so update them each flight. Anything left blank stays blank, and the log says so.
 
@@ -38,7 +38,7 @@ Read the on-screen log before you close the page. Click **Save Log** to keep a c
   - **HSE Observations**: No.
   - **Are Any Uncontrolled Emissions From Control Devices Visible With The OGI camera?**: Yes on Leak rows, No on Vent and No Emission rows.
   - The six **Flight Details** from the page.
-- Tablet "Maintenance" becomes Detection Type "Vent".
+- Tablet "Maintenance" becomes Detection Type "Vent", and Component_Type "Tank Vent" becomes Component "Other".
 
 A Site # that matches neither Facility_ID nor FID is skipped. The log says "No template match" for that row.
 
@@ -50,21 +50,13 @@ The detection columns the app fills, when the tablet has a value: Detection Date
 
 Dropdown lists come from the Validation sheet (defined names Emission_Type, Size, Persistence, Equipment, Component, Flare_Unlit, and Tank_Hatches). Do not reword those lists.
 
-### Older templates (tablet column names)
+### Site lists (older templates)
 
-Some templates, such as the September one, name their columns like the tablet file: Date, Time, Emission Classification, Equipment_Type, Component_Type, PICTURE, VIDEO, General Notes, and so on. The app spots this when the template has no Detection Date, Detection Time or Detection Type column. Then:
-
-- Each tablet column goes into the template column with the same name (capitalization and extra spaces do not matter). Gen. Notes goes into General Notes.
-- Values are copied as written: there are no Validation lists to check them against, and tablet words such as "tank" are not rewritten. Date becomes a real date (mm/dd/yyyy), and # of Tanks and # of Flares become numbers.
-- PICTURE and VIDEO keep their hyperlinks.
-- Extra leak rows get the site's FID, Facility_ID, NAME, FIELD, COUNTY, AREA, LATITUDE and LONGITUDE from the template.
-- If you pick a KMZ, Source Latitude and Source Longitude are filled from the tablet's Pin #, but only where they are empty.
-
-The log lists which columns were filled by name.
+You can also pick the plain site list Ovintiv sends (FID, Facility ID, NAME, FIELD, AREA, LATITUDE, LONGITUDE, and sometimes Date, Time, Equipment_Type ... columns). The app spots it because it has no Detection Date, Detection Time or Detection Type column, builds the V2 report layout from it first (see below), and then merges as usual. The log says when it did this. Facility Type is set to Battery for every site; change it in Excel where that is wrong.
 
 ### Making a template from Ovintiv's site list
 
-Ovintiv sends a plain site list (FID, Facility ID, NAME, FIELD, AREA, LATITUDE, LONGITUDE). Turn it into a proper V2 template with:
+Ovintiv sends a plain site list (FID, Facility ID, NAME, FIELD, AREA, LATITUDE, LONGITUDE). The app does this by itself during the merge. To build the template on its own (to look at it or hand-edit it first), run:
 
 ```
 python tools/make_template.py SITE_LIST.xlsx Ovintiv_Template_<Month>_V2.xlsx
