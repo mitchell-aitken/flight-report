@@ -10,10 +10,10 @@ The merge code is the same Python as the desktop app (`flight_report.py`, run in
 
 Open the link above in Chrome or Edge (Firefox and Safari work too). The first visit takes a few seconds while the merge engine loads; the status bar says **Ready** when it is done.
 
-The window has three boxes. Only the first two are required.
+The window has three boxes. Only the template is required.
 
 - **Flight Report Template (V2).** The Ovintiv Excel template (.xlsx or .xlsm).
-- **Results Folder.** A folder of tablet workbooks for this report. Every date in the folder is included. Only files directly inside the folder are read, not subfolders. Your browser may ask you to confirm that the site can read the folder; it is only read locally.
+- **Results Folder.** A folder of tablet workbooks for this report. Every date in the folder is included. If the folder is empty (or you skip this box), the template is still saved, with no detections filled in, and the log says so. Only files directly inside the folder are read, not subfolders. Your browser may ask you to confirm that the site can read the folder; it is only read locally.
 - **KMZ File.** Leave this empty. This report does not write KMZ coordinates into the site latitude or longitude.
 
 Click **MERGE**, then choose a file name. In Chrome and Edge you get a normal Save As window; in other browsers you type a name and the file goes to your Downloads folder. The app saves a separate .xlsx. It does not change the template. Sheet protection is turned off on that saved copy so you can edit it.

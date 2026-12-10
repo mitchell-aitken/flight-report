@@ -199,8 +199,10 @@
   $("file2").addEventListener("change", (e) => {
     const all = Array.from(e.target.files);
     e.target.value = "";
-    if (!all.length) return;
-    const folder = (all[0].webkitRelativePath || "").split("/")[0] || "Selected folder";
+    // An empty folder gives the page no files and no folder name.
+    const folder = all.length
+      ? ((all[0].webkitRelativePath || "").split("/")[0] || "Selected folder")
+      : "Empty folder";
     // Only files directly in the chosen folder, like os.listdir in the desktop app.
     const top = all.filter((f) => {
       const parts = (f.webkitRelativePath || f.name).split("/");
@@ -318,10 +320,10 @@
       showError("The merge engine did not load. Check your internet connection and reload the page.");
       return;
     }
-    if (!state.template || !state.results) {
+    if (!state.template) {
       log("Starting Flight Report V2 merge...");
-      log("Error: The template and the results folder must be selected.", "ERROR");
-      showError("Please select the Flight Report template and the results folder.");
+      log("Error: The Flight Report template must be selected.", "ERROR");
+      showError("Please select the Flight Report template.");
       return;
     }
 
@@ -334,7 +336,7 @@
       }
       const templateData = new Uint8Array(await state.template.arrayBuffer());
       const files = [];
-      for (const f of state.results) {
+      for (const f of state.results || []) {
         files.push({ name: f.name, data: new Uint8Array(await f.arrayBuffer()) });
       }
       const merged = await ask(

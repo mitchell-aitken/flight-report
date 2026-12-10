@@ -461,7 +461,16 @@ class FlightReportV2:
             if not name.startswith("~$") and name.lower().endswith((".xlsx", ".xlsm"))
         )
         if not names:
-            raise ValueError("The results folder does not contain any Excel files.")
+            self.log(
+                "The results folder is empty or has no Excel files. "
+                "The report is saved with no detections.",
+                "WARNING",
+            )
+            self.log("Results files: 0")
+            self.log("Distinct detections: 0")
+            self.log("Duplicate detections skipped: 0")
+            self.log("Dates included: none")
+            return []
 
         records = []
         best_by_signature = {}
@@ -563,9 +572,11 @@ class FlightReportV2:
         """
         self.log("Starting Flight Report V2 merge...")
 
-        if not template_name or template_bytes is None or result_files is None:
-            self.log("Error: The template and the results folder must be selected.", "ERROR")
-            raise MergeError("Please select the Flight Report template and the results folder.")
+        if not template_name or template_bytes is None:
+            self.log("Error: The Flight Report template must be selected.", "ERROR")
+            raise MergeError("Please select the Flight Report template.")
+        if result_files is None:
+            result_files = []
         if not template_name.lower().endswith((".xlsx", ".xlsm")):
             self.log("Error: Template file is not an Excel file.", "ERROR")
             raise MergeError("The Flight Report template must be an Excel file.")
