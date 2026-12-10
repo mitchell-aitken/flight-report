@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flight Report V2</title>
+<style>
+  :root {
+    --bg: #2b2b2b;
+    --panel: #333333;
+    --border: #555555;
+    --log-bg: #1e1e1e;
+    --text: #ffffff;
+    --muted: #b8b8b8;
+    --warn: #ffa500;
+    --err: #ff6b6b;
+    --accent: #4a90d9;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: Arial, Helvetica, sans-serif;
+    display: flex;
+    flex-direction: column;
+  }
+  main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    padding: 20px;
+    gap: 14px;
+    min-height: 0;
+    max-width: 1180px;
+    width: 100%;
+    margin: 0 auto;
+  }
+  h1 { font-size: 22px; text-align: center; margin: 0 0 4px; }
+  .boxes {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+  }
+  @media (max-width: 720px) { .boxes { grid-template-columns: 1fr; } }
+  fieldset {
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    margin: 0;
+    padding: 10px 12px 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  legend { padding: 0 6px; font-size: 14px; }
+  .picked {
+    width: 100%;
+    text-align: center;
+    color: var(--muted);
+    font-size: 14px;
+    overflow-wrap: anywhere;
+    min-height: 1.3em;
+  }
+  .picked.set { color: var(--text); }
+  input[type=file] { display: none; }
+  button {
+    font: inherit;
+    font-size: 14px;
+    padding: 6px 16px;
+    border-radius: 4px;
+    border: 1px solid #8a8a8a;
+    background: #e9e9e9;
+    color: #000;
+    cursor: pointer;
+  }
+  button:hover { background: #fff; }
+  button:disabled { opacity: .55; cursor: default; }
+  #merge {
+    font-size: 16px;
+    font-weight: bold;
+    padding: 10px;
+    width: 100%;
+    color: #1e1e1e;
+  }
+  .log-box { flex: 1; min-height: 260px; }
+  .log-box fieldset { height: 100%; align-items: stretch; }
+  #log {
+    flex: 1;
+    min-height: 180px;
+    overflow-y: auto;
+    background: var(--log-bg);
+    color: var(--text);
+    font-family: Menlo, Consolas, "Courier New", monospace;
+    font-size: 12.5px;
+    line-height: 1.45;
+    padding: 8px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    border: 1px solid #444;
+  }
+  #log .WARNING { color: var(--warn); }
+  #log .ERROR { color: var(--err); }
+  .log-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  #status {
+    border-top: 1px solid #1a1a1a;
+    background: #3a3a3a;
+    padding: 4px 10px;
+    font-size: 13px;
+  }
+  .help { color: var(--muted); font-size: 13px; text-align: center; margin: 0; }
+  .help a { color: #8fbfff; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Flight Report V2</h1>
+  <p class="help">Everything runs in your browser. Your files are not uploaded anywhere. <a href="https://github.com/mitchell-aitken/flight-report-v2#readme">How to use it</a></p>
+
+  <div class="boxes">
+    <fieldset>
+      <legend>Flight Report Template (V2)</legend>
+      <div class="picked" id="file1Label">No file selected</div>
+      <button type="button" data-pick="file1">Browse...</button>
+      <input type="file" id="file1" accept=".xlsx,.xlsm">
+    </fieldset>
+    <fieldset>
+      <legend>Results Folder</legend>
+      <div class="picked" id="file2Label">No file selected</div>
+      <button type="button" data-pick="file2">Browse...</button>
+      <input type="file" id="file2" webkitdirectory directory multiple>
+    </fieldset>
+    <fieldset>
+      <legend>KMZ File (Coordinates)</legend>
+      <div class="picked" id="kmzLabel">No KMZ file selected</div>
+      <button type="button" data-pick="kmz">Browse...</button>
+      <input type="file" id="kmz" accept=".kmz,.kml">
+    </fieldset>
+  </div>
+
+  <button type="button" id="merge">MERGE</button>
+
+  <div class="log-box">
+    <fieldset>
+      <legend>Log and Errors</legend>
+      <div id="log" role="log" aria-live="polite"></div>
+      <div class="log-actions">
+        <button type="button" id="saveLog">Save Log</button>
+        <button type="button" id="clearLog">Clear Log</button>
+      </div>
+    </fieldset>
+  </div>
+</main>
+<div id="status">Ready</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const logEl = $("log");
+  const statusEl = $("status");
+  const mergeBtn = $("merge");
+
+  // One log per session, like csvmerge_log_<date>_<time>.txt next to the script.
+  const pad = (n) => String(n).padStart(2, "0");
+  const started = new Date();
+  const logFileName = `csvmerge_log_${started.getFullYear()}${pad(started.getMonth() + 1)}${pad(started.getDate())}_${pad(started.getHours())}${pad(started.getMinutes())}${pad(started.getSeconds())}.txt`;
+  const fullLog = [];
+
+  function log(message, level = "INFO") {
+    const d = new Date();
+    const entry = `[${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}] [${level}] ${message}\n`;
+    fullLog.push(entry);
+    const span = document.createElement("span");
+    span.className = level;
+    span.textContent = entry;
+    logEl.appendChild(span);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+  const setStatus = (text) => { statusEl.textContent = text; };
+
+  const state = { template: null, results: null, folderName: null, kmz: null, busy: false };
+
+  document.querySelectorAll("[data-pick]").forEach((btn) => {
+    btn.addEventListener("click", () => $(btn.dataset.pick).click());
+  });
+
+  $("file1").addEventListener("change", (e) => {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    state.template = file;
+    $("file1Label").textContent = file.name;
+    $("file1Label").classList.add("set");
+    setStatus(`First file selected: ${file.name}`);
+    log(`First file selected: ${file.name}`);
+  });
+
+  $("file2").addEventListener("change", (e) => {
+    const all = Array.from(e.target.files);
+    e.target.value = "";
+    if (!all.length) return;
+    const folder = (all[0].webkitRelativePath || "").split("/")[0] || "Selected folder";
+    // Only files directly in the chosen folder, like os.listdir in the desktop app.
+    const top = all.filter((f) => {
+      const parts = (f.webkitRelativePath || f.name).split("/");
+      return parts.length <= 2;
+    });
+    state.results = top;
+    state.folderName = folder;
+    $("file2Label").textContent = folder;
+    $("file2Label").classList.add("set");
+    setStatus(`Results folder selected: ${folder}`);
+    log(`Results folder selected: ${folder} (${top.length} files)`);
+  });
+
+  $("kmz").addEventListener("change", (e) => {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    state.kmz = file;
+    $("kmzLabel").textContent = file.name;
+    $("kmzLabel").classList.add("set");
+    setStatus(`KMZ file selected: ${file.name}`);
+    log(`KMZ file selected: ${file.name}`);
+  });
+
+  $("clearLog").addEventListener("click", () => {
+    logEl.textContent = "";
+    log("Log cleared.");
+  });
+
+  $("saveLog").addEventListener("click", () => {
+    download(new Blob(fullLog, { type: "text/plain" }), logFileName);
+  });
+
+  function download(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+
+  // ── Python engine ────────────────────────────────────────────────
+  let engineReady = false;
+  let engineFailed = false;
+  const worker = new Worker("worker.js");
+  let pendingResolve = null;
+
+  setStatus("Loading the merge engine (first visit can take a few seconds)...");
+
+  worker.onmessage = (event) => {
+    const msg = event.data;
+    switch (msg.type) {
+      case "ready":
+        engineReady = true;
+        setStatus("Ready");
+        break;
+      case "fatal":
+        engineFailed = true;
+        log(`Could not load the merge engine: ${msg.message}`, "ERROR");
+        setStatus("Could not load the merge engine. Check your internet connection and reload.");
+        break;
+      case "log":
+        log(msg.message, msg.level);
+        break;
+      case "status":
+        setStatus(msg.message);
+        break;
+      default:
+        if (pendingResolve) {
+          const resolve = pendingResolve;
+          pendingResolve = null;
+          resolve(msg);
+        }
+    }
+  };
+
+  const ask = (message, transfer) => new Promise((resolve) => {
+    pendingResolve = resolve;
+    worker.postMessage(message, transfer || []);
+  });
+
+  function showError(text) {
+    // Same as messagebox.showerror in the desktop app.
+    setTimeout(() => alert(`Error\n\n${text}`), 0);
+  }
+
+  async function chooseOutput() {
+    // Like the "Save Flight Report As" dialog: default extension .xlsx.
+    if (window.showSaveFilePicker) {
+      try {
+        const handle = await window.showSaveFilePicker({
+          suggestedName: "Flight Report.xlsx",
+          types: [{ description: "Excel files", accept: { "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"] } }],
+        });
+        return { name: handle.name, handle };
+      } catch (err) {
+        if (err && err.name === "AbortError") return null;
+        // Picker not allowed here (for example after a long merge); fall back.
+      }
+    }
+    let name = prompt("Save Flight Report As", "Flight Report.xlsx");
+    if (name === null) return null;
+    name = name.trim();
+    if (!name) return null;
+    if (!/\.[^./\\]+$/.test(name)) name += ".xlsx";
+    return { name, handle: null };
+  }
+
+  mergeBtn.addEventListener("click", async () => {
+    if (state.busy) return;
+    if (engineFailed) {
+      showError("The merge engine did not load. Check your internet connection and reload the page.");
+      return;
+    }
+    if (!state.template || !state.results) {
+      log("Starting Flight Report V2 merge...");
+      log("Error: The template and the results folder must be selected.", "ERROR");
+      showError("Please select the Flight Report template and the results folder.");
+      return;
+    }
+
+    state.busy = true;
+    mergeBtn.disabled = true;
+    try {
+      if (!engineReady) {
+        setStatus("Waiting for the merge engine to finish loading...");
+        log("Waiting for the merge engine to finish loading...");
+      }
+      const templateData = new Uint8Array(await state.template.arrayBuffer());
+      const files = [];
+      for (const f of state.results) {
+        files.push({ name: f.name, data: new Uint8Array(await f.arrayBuffer()) });
+      }
+      const merged = await ask(
+        {
+          type: "merge",
+          templateName: state.template.name,
+          templateData,
+          files,
+          kmzSelected: !!state.kmz,
+        },
+        [templateData.buffer, ...files.map((f) => f.data.buffer)]
+      );
+      if (merged.type === "error") {
+        showError(merged.message);
+        return;
+      }
+
+      log("Prompting for output file location...");
+      const target = await chooseOutput();
+      if (!target) {
+        worker.postMessage({ type: "cancel" });
+        log("Save operation cancelled by user.");
+        setStatus("Save cancelled.");
+        return;
+      }
+
+      const saved = await ask({ type: "save", outputName: target.name });
+      if (saved.type === "error") {
+        showError(saved.message);
+        return;
+      }
+      const blob = new Blob([saved.data], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+      if (target.handle) {
+        const writable = await target.handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+      } else {
+        download(blob, target.name);
+      }
+    } catch (err) {
+      const text = `An error occurred during Flight Report V2 merge: ${err && err.message ? err.message : err}`;
+      setStatus("Error during Flight Report V2 merge.");
+      log(`Error: ${text}`, "ERROR");
+      showError(text);
+    } finally {
+      state.busy = false;
+      mergeBtn.disabled = false;
+    }
+  });
+
+  log("Application started. Ready to build a Flight Report V2.");
+})();
+</script>
+</body>
+</html>

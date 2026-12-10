@@ -1,0 +1,898 @@
+"""Flight Report V2 merge logic.
+
+This is the Flight Report V2 path of csvmerge.py with the Tk window removed,
+so the same code runs in the browser (Pyodide) or from the command line.
+File dialogs and message boxes are replaced by arguments, a log callback and
+a status callback. Files are passed in and returned as bytes.
+"""
+
+import io
+import re
+import traceback
+import zipfile
+from datetime import datetime, date, timedelta, time as time_of_day
+
+import openpyxl
+from openpyxl.worksheet.hyperlink import Hyperlink
+
+
+class MergeError(Exception):
+    """A problem the desktop app showed in an error box."""
+
+
+class FlightReportV2:
+    # Results column → Flight Report V2 header. File 2 stays the tablet workbook.
+    FLIGHT_V2_COLUMN_MAP = {
+        'Date':                     'Detection Date',
+        'Time':                     'Detection Time',
+        'Emission Classification':  'Detection Type',
+        'Equipment_Type':           'Equipment',
+        'Component_Type':           'Component',
+        '# of Tanks':               'Number of Tanks',
+        '# of Flares':              'Number of Flares',
+        'Emission_Size':            'Magnitude',
+        'Consistency':              'Persistence',
+        'HSE':                      'HSE Observations',
+        'HSE Notes':                'HSE Notes',
+        'PICTURE':                  'Image URL',
+        'VIDEO':                    'Video URL',
+        'Gen. Notes':               'Flyover Notes',
+    }
+
+    # Copied onto extra detection rows. Never overwritten from the tablet file.
+    FLIGHT_V2_IDENTITY_COLUMNS = (
+        'FID',
+        'Facility_ID',
+        'Site Name',
+        'Inspection Type',
+        'Area',
+        'Site Latitude',
+        'Site Longitude',
+        'Facility Type',
+    )
+
+    # Template header → defined name on the Validation sheet.
+    FLIGHT_V2_DROPDOWN_NAMES = {
+        'Detection Type': 'Emission_Type',
+        'Magnitude': 'Size',
+        'Persistence': 'Persistence',
+        'Equipment': 'Equipment',
+        'Component': 'Component',
+        'Flare Pilot Lit?': 'Flare_Unlit',
+        'Any Tank Hatches Fully Open?': 'Tank_Hatches',
+    }
+
+    # Tablet wording → Validation-sheet wording. Keys are lowercase.
+    FLIGHT_V2_SYNONYMS = {
+        'Detection Type': {},
+        'Magnitude': {},
+        'Persistence': {},
+        'Equipment': {
+            'tank': 'Tank - Oil',
+            'flare': 'Flare/Combustor',
+            'heater': 'Line Heater',
+            'pipe': 'Piping',
+            'compressor': 'Engine/Compr/Gen',
+            'wellhead': 'Wellhead',
+        },
+        'Component': {
+            'thief hatch': 'Hatch',
+            't connection': 'Connector',
+            'prv': 'PRV',
+            'other': 'Other',
+        },
+    }
+
+    # Component_Type values that belong on a different dropdown column.
+    # Component itself is left blank.
+    FLIGHT_V2_COMPONENT_REROUTE = {
+        'lit': ('Flare Pilot Lit?', 'Yes'),
+        'unlit': ('Flare Pilot Lit?', 'No'),
+        'open tank': ('Any Tank Hatches Fully Open?', 'Yes'),
+    }
+
+    FLIGHT_V2_SHEET = 'Data Collection'
+    FLIGHT_V2_DATA_START_ROW = 3
+    _X14_EXT_RE = re.compile(
+        r'<ext\b[^>]*uri="\{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF\}"[^>]*>.*?</ext>',
+        re.DOTALL,
+    )
+
+    FLIGHT_V2_DEDUP_FIELDS = (
+        "Date",
+        "Time",
+        "Emission Classification",
+        "Equipment_Type",
+        "Component_Type",
+        "# of Tanks",
+        "# of Flares",
+        "Emission_Size",
+        "Consistency",
+        "HSE",
+        "HSE Notes",
+        "Gen. Notes",
+    )
+
+    def __init__(self, log=None, status=None):
+        self._log = log
+        self._status = status
+
+    def log(self, message, level="INFO"):
+        if self._log is not None:
+            self._log(str(message), level)
+        else:
+            stamp = datetime.now().strftime("%H:%M:%S")
+            print(f"[{stamp}] [{level}] {message}")
+
+    def status(self, message):
+        if self._status is not None:
+            self._status(str(message))
+
+    # ── Helpers (unchanged from csvmerge.py) ──────────────────────────
+    @staticmethod
+    def _norm_merge_key(value):
+        """Normalize an id so 2, 2.0, and "2" match."""
+        if value is None:
+            return ""
+        text = str(value).strip()
+        if not text:
+            return ""
+        try:
+            number = float(text)
+            if number.is_integer():
+                return str(int(number))
+            return str(number)
+        except (ValueError, TypeError):
+            return text
+
+    @staticmethod
+    def _header_map(worksheet):
+        headers = {}
+        for col_idx in range(1, worksheet.max_column + 1):
+            header = worksheet.cell(1, col_idx).value
+            if header is None:
+                continue
+            text = str(header).strip()
+            if text:
+                headers[text] = col_idx
+        return headers
+
+    @staticmethod
+    def _lookup_header(headers, name):
+        if name in headers:
+            return headers[name]
+        target = name.strip().lower()
+        for header, col_idx in headers.items():
+            if header.strip().lower() == target:
+                return col_idx
+        return None
+
+    @staticmethod
+    def _cell_is_formula(cell):
+        value = cell.value
+        if value is None:
+            return False
+        if isinstance(value, str):
+            return value.startswith("=")
+        return hasattr(value, "text")
+
+    @staticmethod
+    def _collapse_text(value):
+        return re.sub(r"\s+", " ", str(value).strip())
+
+    @staticmethod
+    def _snap_dropdown(value, allowed, synonyms):
+        """Return (canonical value or None, status).
+
+        status is empty, blank, match, synonym, or unmatched.
+        The canonical value is the exact Validation-sheet string.
+        """
+        if value is None:
+            return None, "empty"
+        text = FlightReportV2._collapse_text(value)
+        if text == "":
+            return None, "empty"
+        if text.lower() == "n/a":
+            return None, "blank"
+        allowed_map = {}
+        for item in allowed:
+            allowed_map[FlightReportV2._collapse_text(item).lower()] = str(item).strip()
+        key = text.lower()
+        if key in allowed_map:
+            return allowed_map[key], "match"
+        synonym = synonyms.get(key)
+        if synonym:
+            synonym_key = FlightReportV2._collapse_text(synonym).lower()
+            if synonym_key in allowed_map:
+                return allowed_map[synonym_key], "synonym"
+        return None, "unmatched"
+
+    @staticmethod
+    def _flight_v2_end_time(value):
+        """Detection time plus 2 minutes, keeping the timezone suffix."""
+        if value is None:
+            return None
+        suffix = ""
+        hour_width = 2
+        if isinstance(value, datetime):
+            hours, minutes = value.hour, value.minute
+        elif isinstance(value, time_of_day):
+            hours, minutes = value.hour, value.minute
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            number = float(value)
+            if number < 0 or number >= 1:
+                return None
+            total_minutes = int(round(number * 24 * 60))
+            hours, minutes = divmod(total_minutes, 60)
+        else:
+            text = str(value).strip()
+            if not text:
+                return None
+            match = re.match(r"^(\d{1,2}):(\d{2})(?::\d{2})?\s*(\([^)]*\))?$", text)
+            if not match:
+                return None
+            hours = int(match.group(1))
+            minutes = int(match.group(2))
+            hour_width = len(match.group(1))
+            suffix = match.group(3) or ""
+        if hours > 23 or minutes > 59:
+            return None
+        rolled = datetime(2000, 1, 1, hours, minutes) + timedelta(minutes=2)
+        if hour_width >= 2:
+            hour_text = f"{rolled.hour:02d}"
+        else:
+            hour_text = str(rolled.hour)
+        body = f"{hour_text}:{rolled.minute:02d}"
+        if suffix:
+            body = f"{body} {suffix}"
+        return body
+
+    @staticmethod
+    def _parse_result_date(value):
+        if value is None or value == "":
+            return None
+        if isinstance(value, datetime):
+            return value.date()
+        if isinstance(value, date):
+            return value
+        text = str(value).strip()
+        if not text:
+            return None
+        for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y", "%Y-%m-%d %H:%M:%S"):
+            try:
+                return datetime.strptime(text, fmt).date()
+            except ValueError:
+                continue
+        try:
+            return datetime.fromisoformat(text.replace("Z", "")).date()
+        except ValueError:
+            return None
+
+    def _flight_v2_named_values(self, workbook, defined_name):
+        """Read one Validation-sheet list through its defined name."""
+        defined = workbook.defined_names.get(defined_name)
+        if defined is None:
+            self.log(f"Defined name '{defined_name}' was not found.", "WARNING")
+            return []
+        match = re.search(
+            r"(?:'(?P<quoted>[^']+)'|(?P<plain>[^'!]+))!"
+            r"\$(?P<col1>[A-Z]+)\$(?P<row1>\d+)"
+            r"(?::\$(?P<col2>[A-Z]+)\$(?P<row2>\d+))?",
+            defined.attr_text,
+        )
+        if not match:
+            self.log(
+                f"Could not read defined name '{defined_name}': {defined.attr_text}",
+                "WARNING",
+            )
+            return []
+        sheet_name = match.group("quoted") or match.group("plain")
+        if sheet_name not in workbook.sheetnames:
+            self.log(f"Sheet '{sheet_name}' for '{defined_name}' is missing.", "WARNING")
+            return []
+        sheet = workbook[sheet_name]
+        col1 = openpyxl.utils.column_index_from_string(match.group("col1"))
+        row1 = int(match.group("row1"))
+        col2 = openpyxl.utils.column_index_from_string(match.group("col2") or match.group("col1"))
+        row2 = int(match.group("row2") or match.group("row1"))
+        values = []
+        for col_idx in range(min(col1, col2), max(col1, col2) + 1):
+            for row_idx in range(min(row1, row2), max(row1, row2) + 1):
+                cell_value = sheet.cell(row_idx, col_idx).value
+                if cell_value is not None and str(cell_value).strip():
+                    values.append(str(cell_value).strip())
+        return values
+
+    def _load_flight_v2_dropdowns(self, workbook):
+        lists = {}
+        for header, defined_name in self.FLIGHT_V2_DROPDOWN_NAMES.items():
+            lists[header] = self._flight_v2_named_values(workbook, defined_name)
+            self.log(f"Dropdown {header}: {lists[header]}")
+        return lists
+
+    def _write_flight_v2_cell(self, worksheet, row_idx, col_idx, value):
+        cell = worksheet.cell(row_idx, col_idx)
+        if self._cell_is_formula(cell):
+            self.log(f"Skipped formula cell {cell.coordinate}", "WARNING")
+            return None
+        cell.value = value
+        return cell
+
+    def _identity_snapshot(self, worksheet, headers, row_idx):
+        values = {}
+        formats = {}
+        for column_name in self.FLIGHT_V2_IDENTITY_COLUMNS:
+            col_idx = headers.get(column_name)
+            if not col_idx:
+                continue
+            cell = worksheet.cell(row_idx, col_idx)
+            if self._cell_is_formula(cell):
+                continue
+            values[column_name] = cell.value
+            formats[column_name] = cell.number_format
+        return values, formats
+
+    def _append_flight_v2_row(self, worksheet, headers, identity_values, identity_formats, row_idx):
+        for column_name, value in identity_values.items():
+            col_idx = headers.get(column_name)
+            if not col_idx:
+                continue
+            cell = self._write_flight_v2_cell(worksheet, row_idx, col_idx, value)
+            if cell is not None:
+                number_format = identity_formats.get(column_name)
+                if number_format:
+                    cell.number_format = number_format
+        return row_idx
+
+    # ── Data-validation extension (works on bytes instead of paths) ───
+    @staticmethod
+    def _xlsx_sheet_part(archive, sheet_name):
+        workbook_xml = archive.read("xl/workbook.xml").decode("utf-8")
+        rels_xml = archive.read("xl/_rels/workbook.xml.rels").decode("utf-8")
+        sheet_match = re.search(
+            rf'<sheet\b[^>]*name="{re.escape(sheet_name)}"[^>]*r:id="([^"]+)"',
+            workbook_xml,
+        )
+        if not sheet_match:
+            sheet_match = re.search(
+                rf'<sheet\b[^>]*r:id="([^"]+)"[^>]*name="{re.escape(sheet_name)}"',
+                workbook_xml,
+            )
+        if not sheet_match:
+            return None
+        relationship_id = sheet_match.group(1)
+        rel_match = re.search(
+            rf'<Relationship\b[^>]*Id="{relationship_id}"[^>]*Target="([^"]+)"',
+            rels_xml,
+        )
+        if not rel_match:
+            rel_match = re.search(
+                rf'<Relationship\b[^>]*Target="([^"]+)"[^>]*Id="{relationship_id}"',
+                rels_xml,
+            )
+        if not rel_match:
+            return None
+        target = rel_match.group(1).lstrip("/")
+        if target.startswith("../"):
+            target = target[3:]
+        if not target.startswith("xl/"):
+            target = "xl/" + target
+        return target
+
+    @classmethod
+    def _extract_x14_validation_ext(cls, xlsx_bytes, sheet_name):
+        try:
+            with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as archive:
+                part = cls._xlsx_sheet_part(archive, sheet_name)
+                if not part or part not in archive.namelist():
+                    return None
+                xml = archive.read(part).decode("utf-8")
+        except (OSError, zipfile.BadZipFile, KeyError, UnicodeDecodeError):
+            return None
+        match = cls._X14_EXT_RE.search(xml)
+        return match.group(0) if match else None
+
+    @classmethod
+    def _restore_x14_validation_ext(cls, xlsx_bytes, sheet_name, ext_xml):
+        """Put the extension dropdown back if openpyxl dropped it on save.
+
+        Returns (restored, bytes). bytes is unchanged when nothing was restored.
+        """
+        if not ext_xml:
+            return False, xlsx_bytes
+        try:
+            with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as archive:
+                part = cls._xlsx_sheet_part(archive, sheet_name)
+                if not part or part not in archive.namelist():
+                    return False, xlsx_bytes
+                xml = archive.read(part).decode("utf-8")
+                if "x14:dataValidations" in xml:
+                    return False, xlsx_bytes
+                # xr:uid is declared on the original worksheet, which openpyxl
+                # does not keep. The dropdown does not need that attribute.
+                ext_xml = re.sub(r'\s+xr:uid="[^"]*"', "", ext_xml)
+                if "</extLst>" in xml:
+                    xml = xml.replace("</extLst>", ext_xml + "</extLst>", 1)
+                else:
+                    xml = xml.replace(
+                        "</worksheet>",
+                        "<extLst>" + ext_xml + "</extLst></worksheet>",
+                        1,
+                    )
+                infos = archive.infolist()
+                payloads = {info.filename: archive.read(info.filename) for info in infos}
+            payloads[part] = xml.encode("utf-8")
+            out = io.BytesIO()
+            with zipfile.ZipFile(out, "w") as updated:
+                for info in infos:
+                    updated.writestr(info, payloads[info.filename])
+            return True, out.getvalue()
+        except (OSError, zipfile.BadZipFile, KeyError, UnicodeDecodeError):
+            return False, xlsx_bytes
+
+    # ── Results folder ────────────────────────────────────────────────
+    def _flight_v2_signature(self, site_key, values):
+        """Identity of one detection, so the same leak in two files is kept once."""
+        parts = [site_key]
+        for field in self.FLIGHT_V2_DEDUP_FIELDS:
+            value = values.get(field)
+            if field == "Date":
+                parsed = self._parse_result_date(value)
+                parts.append(parsed.isoformat() if parsed else "")
+            elif value is None:
+                parts.append("")
+            else:
+                parts.append(self._collapse_text(value).lower())
+        return tuple(parts)
+
+    def _load_flight_v2_folder(self, result_files):
+        """Read every results workbook in a folder.
+
+        result_files is a list of (file name, bytes) for the files directly in
+        the selected folder. Rows that describe the same detection are
+        collapsed to one, keeping the copy that has more filled cells.
+        Distinct leaks at the same site and time stay separate.
+        """
+        by_name = {}
+        for name, data in result_files:
+            by_name[name] = data
+        names = sorted(
+            name for name in by_name
+            if not name.startswith("~$") and name.lower().endswith((".xlsx", ".xlsm"))
+        )
+        if not names:
+            raise ValueError("The results folder does not contain any Excel files.")
+
+        records = []
+        best_by_signature = {}
+        duplicates = 0
+        for name in names:
+            self.log(f"Loading results: {name}")
+            workbook = openpyxl.load_workbook(io.BytesIO(by_name[name]), data_only=False)
+            worksheet = workbook.active
+            headers = self._header_map(worksheet)
+            site_col = self._lookup_header(headers, "Site #")
+            if site_col is None:
+                workbook.close()
+                raise ValueError(f"'Site #' column was not found in {name}.")
+
+            resolved = {}
+            for res_name in self.FLIGHT_V2_COLUMN_MAP:
+                res_col = self._lookup_header(headers, res_name)
+                if res_col is None and res_name == "Gen. Notes":
+                    res_col = self._lookup_header(headers, "Gen Notes")
+                resolved[res_name] = res_col
+
+            file_rows = 0
+            for row_idx in range(2, worksheet.max_row + 1):
+                site_key = self._norm_merge_key(worksheet.cell(row_idx, site_col).value)
+                if not site_key:
+                    continue
+                values = {}
+                hyperlinks = {}
+                for res_name, res_col in resolved.items():
+                    if res_col is None:
+                        continue
+                    cell = worksheet.cell(row_idx, res_col)
+                    if cell.value is None or str(cell.value).strip() == "":
+                        continue
+                    values[res_name] = cell.value
+                    if cell.hyperlink and cell.hyperlink.target:
+                        hyperlinks[res_name] = cell.hyperlink.target
+                if not any(values.get(field) not in (None, "") for field in (
+                    "Date", "Time", "Emission Classification", "Equipment_Type",
+                    "Component_Type", "Gen. Notes", "HSE Notes", "PICTURE", "VIDEO",
+                    "Emission_Size", "Consistency",
+                )):
+                    continue
+                record = {
+                    "site_key": site_key,
+                    "source": name,
+                    "source_row": row_idx,
+                    "date": self._parse_result_date(values.get("Date")),
+                    "values": values,
+                    "hyperlinks": hyperlinks,
+                }
+                signature = self._flight_v2_signature(site_key, values)
+                score = len(values) + len(hyperlinks)
+                previous = best_by_signature.get(signature)
+                if previous is None:
+                    best_by_signature[signature] = (score, len(records))
+                    records.append(record)
+                    file_rows += 1
+                elif score > previous[0]:
+                    records[previous[1]] = record
+                    best_by_signature[signature] = (score, previous[1])
+                    duplicates += 1
+                else:
+                    duplicates += 1
+            workbook.close()
+            self.log(f"  {file_rows} detection rows kept from {name}")
+
+        def sort_key(record):
+            site_key = record["site_key"]
+            try:
+                site_num = (0, int(site_key))
+            except ValueError:
+                site_num = (1, site_key)
+            clock = record["values"].get("Time")
+            return (
+                site_num,
+                record["date"] or date.min,
+                "" if clock is None else str(clock),
+                self._collapse_text(record["values"].get("Gen. Notes") or ""),
+            )
+
+        records.sort(key=sort_key)
+        dates_found = sorted({record["date"].isoformat() for record in records if record["date"]})
+        self.log(f"Results files: {len(names)}")
+        self.log(f"Distinct detections: {len(records)}")
+        self.log(f"Duplicate detections skipped: {duplicates}")
+        self.log(f"Dates included: {', '.join(dates_found) if dates_found else 'none'}")
+        return records
+
+    # ── Main merge ────────────────────────────────────────────────────
+    def populate(self, template_name, template_bytes, result_files, kmz_selected=False):
+        """Fill the Flight Report V2 template from every results file in a folder.
+
+        Returns (workbook, x14_ext, matched). Call save() afterwards with the
+        output name the user chose; that mirrors the desktop app, which asked
+        for the save location after the merge finished.
+
+        Raises MergeError for problems the desktop app showed in an error box.
+        """
+        self.log("Starting Flight Report V2 merge...")
+
+        if not template_name or template_bytes is None or result_files is None:
+            self.log("Error: The template and the results folder must be selected.", "ERROR")
+            raise MergeError("Please select the Flight Report template and the results folder.")
+        if not template_name.lower().endswith((".xlsx", ".xlsm")):
+            self.log("Error: Template file is not an Excel file.", "ERROR")
+            raise MergeError("The Flight Report template must be an Excel file.")
+
+        self.log("Date filter is not used. Every date in the results folder is included.")
+
+        if kmz_selected:
+            self.log(
+                "Flight Report V2 has no Source Latitude or Source Longitude columns. "
+                "KMZ coordinates are not written into Site Latitude or Site Longitude."
+            )
+
+        try:
+            self.status("Loading Flight Report template...")
+
+            x14_ext = self._extract_x14_validation_ext(template_bytes, self.FLIGHT_V2_SHEET)
+            if x14_ext:
+                self.log("Captured Flyover Notes dropdown from the template.")
+            else:
+                self.log("Flyover Notes extension dropdown was not found in the template.", "WARNING")
+
+            self.log(f"Loading template: {template_name}")
+            tmpl_wb = openpyxl.load_workbook(io.BytesIO(template_bytes))
+            if self.FLIGHT_V2_SHEET not in tmpl_wb.sheetnames:
+                self.log(f"Error: missing sheet '{self.FLIGHT_V2_SHEET}'.", "ERROR")
+                raise MergeError(f"Sheet '{self.FLIGHT_V2_SHEET}' was not found in the template.")
+            tmpl_ws = tmpl_wb[self.FLIGHT_V2_SHEET]
+            tmpl_headers = self._header_map(tmpl_ws)
+            self.log(f"Template headers: {list(tmpl_headers.keys())}")
+
+            fac_col = tmpl_headers.get("Facility_ID")
+            fid_col = tmpl_headers.get("FID")
+            if fac_col is None or fid_col is None:
+                self.log("Error: FID or Facility_ID column missing from template.", "ERROR")
+                raise MergeError("The template must have FID and Facility_ID columns.")
+
+            dropdowns = self._load_flight_v2_dropdowns(tmpl_wb)
+
+            fac_rows = {}
+            fid_rows = {}
+            fac_identity = {}
+            fid_identity = {}
+            keyed_rows = []
+            # Row 2 is a formula row on the original template, but a filled
+            # copy may start site data on row 2. Index every row that has an
+            # id, and skip rows that only hold flag formulas.
+            for row_idx in range(2, tmpl_ws.max_row + 1):
+                fac_cell = tmpl_ws.cell(row_idx, fac_col)
+                fid_cell = tmpl_ws.cell(row_idx, fid_col)
+                if self._cell_is_formula(fac_cell) or self._cell_is_formula(fid_cell):
+                    continue
+                fac_key = self._norm_merge_key(fac_cell.value)
+                fid_key = self._norm_merge_key(fid_cell.value)
+                if not fac_key and not fid_key:
+                    continue
+                keyed_rows.append(row_idx)
+                snapshot = self._identity_snapshot(tmpl_ws, tmpl_headers, row_idx)
+                if fac_key:
+                    fac_rows.setdefault(fac_key, []).append(row_idx)
+                    fac_identity.setdefault(fac_key, snapshot)
+                if fid_key:
+                    fid_rows.setdefault(fid_key, []).append(row_idx)
+                    fid_identity.setdefault(fid_key, snapshot)
+            self.log(f"Template Facility_ID entries: {len(fac_rows)}")
+            self.log(f"Template FID entries: {len(fid_rows)}")
+
+            records = self._load_flight_v2_folder(result_files)
+
+            self.status("Populating Flight Report...")
+
+            used_rows = set()
+            next_row = (max(keyed_rows) if keyed_rows else 1) + 1
+            if next_row < 2:
+                next_row = 2
+
+            def row_has_formula(row_idx):
+                for col_idx in range(1, tmpl_ws.max_column + 1):
+                    if self._cell_is_formula(tmpl_ws.cell(row_idx, col_idx)):
+                        return True
+                return False
+
+            matched = 0
+            appended = 0
+            skipped_no_match = 0
+            dropdown_rewritten = 0
+            dropdown_blanked = 0
+            rerouted = 0
+            matched_by_facility = 0
+            matched_by_fid = 0
+
+            def take_existing(site_key):
+                if site_key in fac_identity:
+                    row_map = fac_rows
+                    identity = fac_identity
+                    key_name = "Facility_ID"
+                elif site_key in fid_identity:
+                    row_map = fid_rows
+                    identity = fid_identity
+                    key_name = "FID"
+                else:
+                    return None, None, None
+                bucket = row_map.get(site_key, [])
+                while bucket:
+                    row_idx = bucket.pop(0)
+                    if row_idx not in used_rows:
+                        used_rows.add(row_idx)
+                        return row_idx, identity.get(site_key), key_name
+                return None, identity.get(site_key), key_name
+
+            for record in records:
+                site_key = record["site_key"]
+                source_label = f"{record['source']} row {record['source_row']}"
+                tmpl_row, snapshot, key_name = take_existing(site_key)
+                if key_name == "Facility_ID":
+                    matched_by_facility += 1
+                elif key_name == "FID":
+                    matched_by_fid += 1
+                if tmpl_row is None:
+                    if snapshot is None:
+                        skipped_no_match += 1
+                        self.log(
+                            f"{source_label}: No template match for Site # '{site_key}'.",
+                            "WARNING",
+                        )
+                        continue
+                    identity_values, identity_formats = snapshot
+                    while row_has_formula(next_row):
+                        next_row += 1
+                    tmpl_row = self._append_flight_v2_row(
+                        tmpl_ws, tmpl_headers, identity_values, identity_formats, next_row
+                    )
+                    used_rows.add(tmpl_row)
+                    next_row += 1
+                    appended += 1
+
+                for res_name, tmpl_name in self.FLIGHT_V2_COLUMN_MAP.items():
+                    if tmpl_name == "Component":
+                        continue
+                    tmpl_col = tmpl_headers.get(tmpl_name)
+                    if tmpl_col is None:
+                        continue
+                    value = record["values"].get(res_name)
+                    if value is None or str(value).strip() == "":
+                        continue
+
+                    if tmpl_name in self.FLIGHT_V2_DROPDOWN_NAMES:
+                        canonical, status = self._snap_dropdown(
+                            value,
+                            dropdowns.get(tmpl_name, []),
+                            self.FLIGHT_V2_SYNONYMS.get(tmpl_name, {}),
+                        )
+                        if status == "empty":
+                            continue
+                        if status in ("blank", "unmatched"):
+                            self._write_flight_v2_cell(tmpl_ws, tmpl_row, tmpl_col, None)
+                            dropdown_blanked += 1
+                            if status == "unmatched":
+                                self.log(
+                                    f"{source_label} Site # '{site_key}': "
+                                    f"'{self._collapse_text(value)}' is not in the {tmpl_name} "
+                                    "dropdown. Left blank.",
+                                    "WARNING",
+                                )
+                            continue
+                        value = canonical
+                        dropdown_rewritten += 1
+
+                    written = self._write_flight_v2_cell(tmpl_ws, tmpl_row, tmpl_col, value)
+                    if written is None:
+                        continue
+                    if res_name in ("PICTURE", "VIDEO"):
+                        target_url = record["hyperlinks"].get(res_name)
+                        if target_url:
+                            written.hyperlink = Hyperlink(
+                                ref=written.coordinate, target=target_url
+                            )
+                            written.font = openpyxl.styles.Font(color="0563C1", underline="single")
+
+                    if res_name == "Time":
+                        end_col = tmpl_headers.get("End Time of Survey")
+                        end_value = self._flight_v2_end_time(value)
+                        if end_col is None:
+                            self.log("Template column 'End Time of Survey' was not found.", "WARNING")
+                        elif end_value is None:
+                            self.log(
+                                f"{source_label} Site # '{site_key}': "
+                                f"could not add 2 minutes to detection time '{value}'. "
+                                "End Time of Survey left blank.",
+                                "WARNING",
+                            )
+                        else:
+                            self._write_flight_v2_cell(tmpl_ws, tmpl_row, end_col, end_value)
+
+                tmpl_component_col = tmpl_headers.get("Component")
+                raw_component = record["values"].get("Component_Type")
+                if tmpl_component_col is not None and raw_component not in (None, ""):
+                    component_text = self._collapse_text(raw_component)
+                    reroute = self.FLIGHT_V2_COMPONENT_REROUTE.get(component_text.lower())
+                    if reroute:
+                        target_header, target_value = reroute
+                        self._write_flight_v2_cell(tmpl_ws, tmpl_row, tmpl_component_col, None)
+                        target_col = tmpl_headers.get(target_header)
+                        canonical, status = self._snap_dropdown(
+                            target_value,
+                            dropdowns.get(target_header, []),
+                            {},
+                        )
+                        if target_col is not None and status in ("match", "synonym"):
+                            self._write_flight_v2_cell(tmpl_ws, tmpl_row, target_col, canonical)
+                            rerouted += 1
+                        else:
+                            self.log(
+                                f"{source_label} Site # '{site_key}': "
+                                f"could not write '{target_value}' into {target_header}.",
+                                "WARNING",
+                            )
+                    else:
+                        canonical, status = self._snap_dropdown(
+                            raw_component,
+                            dropdowns.get("Component", []),
+                            self.FLIGHT_V2_SYNONYMS.get("Component", {}),
+                        )
+                        if status in ("blank", "unmatched"):
+                            self._write_flight_v2_cell(tmpl_ws, tmpl_row, tmpl_component_col, None)
+                            dropdown_blanked += 1
+                            if status == "unmatched":
+                                self.log(
+                                    f"{source_label} Site # '{site_key}': "
+                                    f"'{component_text}' is not in the Component dropdown. Left blank.",
+                                    "WARNING",
+                                )
+                        elif status in ("match", "synonym"):
+                            self._write_flight_v2_cell(tmpl_ws, tmpl_row, tmpl_component_col, canonical)
+                            dropdown_rewritten += 1
+
+                matched += 1
+                if matched <= 5:
+                    self.log(
+                        f"  Populated template row {tmpl_row} from Site # '{site_key}' "
+                        f"using {key_name}"
+                    )
+
+            self.log("Populate statistics:")
+            self.log(f"  Matched detections:              {matched}")
+            self.log(f"  Extra leak rows appended:        {appended}")
+            self.log(f"  Matched on Facility_ID:          {matched_by_facility}")
+            self.log(f"  Matched on FID:                  {matched_by_fid}")
+            self.log(f"  Skipped (no template match):     {skipped_no_match}")
+            self.log(f"  Dropdown values rewritten:       {dropdown_rewritten}")
+            self.log(f"  Dropdown values left blank:      {dropdown_blanked}")
+            self.log(f"  Component values moved:          {rerouted}")
+            return tmpl_wb, x14_ext, matched
+
+        except MergeError:
+            raise
+        except Exception as e:
+            error_msg = f"An error occurred during Flight Report V2 merge: {str(e)}"
+            self.status("Error during Flight Report V2 merge.")
+            self.log(f"Error: {error_msg}\n{traceback.format_exc()}", "ERROR")
+            raise MergeError(error_msg) from None
+
+    def save(self, tmpl_wb, x14_ext, matched, output_name):
+        """Save the filled workbook and return its bytes."""
+        try:
+            self.log(f"Saving to {output_name}...")
+            # The template sheet is password-protected. Turn protection off on
+            # this saved copy only; the selected template file is not overwritten.
+            for worksheet in tmpl_wb.worksheets:
+                worksheet.protection.sheet = False
+            buffer = io.BytesIO()
+            tmpl_wb.save(buffer)
+            data = buffer.getvalue()
+            if x14_ext:
+                restored, data = self._restore_x14_validation_ext(
+                    data, self.FLIGHT_V2_SHEET, x14_ext
+                )
+                still_there = self._extract_x14_validation_ext(data, self.FLIGHT_V2_SHEET)
+                if restored:
+                    self.log("Restored the Flyover Notes dropdown.")
+                elif still_there:
+                    self.log("Flyover Notes dropdown was already present after save.")
+                else:
+                    self.log("Could not restore the Flyover Notes dropdown.", "WARNING")
+
+            success_msg = (
+                f"Flight Report V2 populated successfully! "
+                f"{matched} rows filled. Saved to {output_name}"
+            )
+            self.status(success_msg)
+            self.log(success_msg)
+            return data
+        except Exception as e:
+            error_msg = f"An error occurred during Flight Report V2 merge: {str(e)}"
+            self.status("Error during Flight Report V2 merge.")
+            self.log(f"Error: {error_msg}\n{traceback.format_exc()}", "ERROR")
+            raise MergeError(error_msg) from None
+
+
+def main(argv=None):
+    """Command-line use: python flight_report.py TEMPLATE RESULTS_FOLDER OUTPUT."""
+    import os
+    import sys
+
+    args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) != 3:
+        print("Usage: python flight_report.py TEMPLATE.xlsx RESULTS_FOLDER OUTPUT.xlsx")
+        return 2
+    template, folder, output = args
+    files = []
+    for name in os.listdir(folder):
+        path = os.path.join(folder, name)
+        if os.path.isfile(path):
+            with open(path, "rb") as handle:
+                files.append((name, handle.read()))
+    with open(template, "rb") as handle:
+        template_bytes = handle.read()
+    app = FlightReportV2()
+    try:
+        wb, ext, matched = app.populate(os.path.basename(template), template_bytes, files)
+        data = app.save(wb, ext, matched, os.path.basename(output))
+    except MergeError as exc:
+        print(f"Error: {exc}")
+        return 1
+    with open(output, "wb") as handle:
+        handle.write(data)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
