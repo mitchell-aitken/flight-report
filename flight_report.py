@@ -10,6 +10,7 @@ import io
 import re
 import traceback
 import zipfile
+from xml.sax.saxutils import escape as xml_escape
 from datetime import datetime, date, timedelta, time as time_of_day
 
 import openpyxl
@@ -116,6 +117,7 @@ class FlightReportV2:
     def __init__(self, log=None, status=None):
         self._log = log
         self._status = status
+        self._data_sheet = None
 
     def log(self, message, level="INFO"):
         if self._log is not None:
@@ -349,13 +351,17 @@ class FlightReportV2:
     def _xlsx_sheet_part(archive, sheet_name):
         workbook_xml = archive.read("xl/workbook.xml").decode("utf-8")
         rels_xml = archive.read("xl/_rels/workbook.xml.rels").decode("utf-8")
+        # Sheet names are XML-escaped in workbook.xml (for example & -> &amp;).
+        escaped = xml_escape(sheet_name, {'"': "&quot;"})
+        names = {re.escape(sheet_name), re.escape(escaped)}
+        name_re = "(?:" + "|".join(names) + ")"
         sheet_match = re.search(
-            rf'<sheet\b[^>]*name="{re.escape(sheet_name)}"[^>]*r:id="([^"]+)"',
+            rf'<sheet\b[^>]*name="{name_re}"[^>]*r:id="([^"]+)"',
             workbook_xml,
         )
         if not sheet_match:
             sheet_match = re.search(
-                rf'<sheet\b[^>]*r:id="([^"]+)"[^>]*name="{re.escape(sheet_name)}"',
+                rf'<sheet\b[^>]*r:id="([^"]+)"[^>]*name="{name_re}"',
                 workbook_xml,
             )
         if not sheet_match:
@@ -560,6 +566,30 @@ class FlightReportV2:
         self.log(f"Dates included: {', '.join(dates_found) if dates_found else 'none'}")
         return records
 
+    def _find_data_sheet(self, workbook):
+        """Name of the sheet to fill, whatever it is called.
+
+        'Data Collection' when it exists (any capitalization or spacing),
+        otherwise the first sheet whose row 1 has FID and Facility_ID.
+        """
+        if self.FLIGHT_V2_SHEET in workbook.sheetnames:
+            return self.FLIGHT_V2_SHEET
+        wanted = self._collapse_text(self.FLIGHT_V2_SHEET).lower()
+        for name in workbook.sheetnames:
+            if self._collapse_text(name).lower() == wanted and self._has_id_headers(workbook[name]):
+                return name
+        for name in workbook.sheetnames:
+            if self._has_id_headers(workbook[name]):
+                return name
+        return None
+
+    @staticmethod
+    def _has_id_headers(worksheet):
+        if not hasattr(worksheet, "max_column"):
+            return False  # chart sheets
+        headers = FlightReportV2._header_map(worksheet)
+        return "FID" in headers and "Facility_ID" in headers
+
     # ── Main merge ────────────────────────────────────────────────────
     def populate(self, template_name, template_bytes, result_files, kmz_selected=False):
         """Fill the Flight Report V2 template from every results file in a folder.
@@ -592,18 +622,32 @@ class FlightReportV2:
         try:
             self.status("Loading Flight Report template...")
 
-            x14_ext = self._extract_x14_validation_ext(template_bytes, self.FLIGHT_V2_SHEET)
+            tmpl_wb = openpyxl.load_workbook(io.BytesIO(template_bytes))
+            sheet_name = self._find_data_sheet(tmpl_wb)
+            self._data_sheet = sheet_name
+
+            if sheet_name is not None:
+                x14_ext = self._extract_x14_validation_ext(template_bytes, sheet_name)
+            else:
+                x14_ext = None
             if x14_ext:
                 self.log("Captured Flyover Notes dropdown from the template.")
             else:
                 self.log("Flyover Notes extension dropdown was not found in the template.", "WARNING")
 
             self.log(f"Loading template: {template_name}")
-            tmpl_wb = openpyxl.load_workbook(io.BytesIO(template_bytes))
-            if self.FLIGHT_V2_SHEET not in tmpl_wb.sheetnames:
-                self.log(f"Error: missing sheet '{self.FLIGHT_V2_SHEET}'.", "ERROR")
-                raise MergeError(f"Sheet '{self.FLIGHT_V2_SHEET}' was not found in the template.")
-            tmpl_ws = tmpl_wb[self.FLIGHT_V2_SHEET]
+            if sheet_name is None:
+                self.log(
+                    "Error: no sheet in the template has FID and Facility_ID in its header row. "
+                    f"Sheets: {', '.join(tmpl_wb.sheetnames)}",
+                    "ERROR",
+                )
+                raise MergeError(
+                    "No sheet in the template has FID and Facility_ID columns in row 1."
+                )
+            if sheet_name != self.FLIGHT_V2_SHEET:
+                self.log(f"Using sheet '{sheet_name}' for the flight report data.")
+            tmpl_ws = tmpl_wb[sheet_name]
             tmpl_headers = self._header_map(tmpl_ws)
             self.log(f"Template headers: {list(tmpl_headers.keys())}")
 
@@ -850,10 +894,9 @@ class FlightReportV2:
             tmpl_wb.save(buffer)
             data = buffer.getvalue()
             if x14_ext:
-                restored, data = self._restore_x14_validation_ext(
-                    data, self.FLIGHT_V2_SHEET, x14_ext
-                )
-                still_there = self._extract_x14_validation_ext(data, self.FLIGHT_V2_SHEET)
+                sheet_name = getattr(self, "_data_sheet", None) or self.FLIGHT_V2_SHEET
+                restored, data = self._restore_x14_validation_ext(data, sheet_name, x14_ext)
+                still_there = self._extract_x14_validation_ext(data, sheet_name)
                 if restored:
                     self.log("Restored the Flyover Notes dropdown.")
                 elif still_there:

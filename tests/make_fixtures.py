@@ -41,10 +41,13 @@ X14_EXT = (
 )
 
 
-def build_template(path):
+def build_template(path, title="Data Collection", cover=False):
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.title = "Data Collection"
+    ws.title = title
+    if cover:
+        c = wb.create_sheet("Cover", 0)
+        c["A1"] = "Ovintiv flight report"
     for i, h in enumerate(HEADERS, 1):
         ws.cell(1, i, h)
     # Row 2: formula row like the real template.
@@ -87,18 +90,18 @@ def build_template(path):
 
     buf = io.BytesIO()
     wb.save(buf)
-    data = inject_x14(buf.getvalue())
+    data = inject_x14(buf.getvalue(), "xl/worksheets/sheet2.xml" if cover else "xl/worksheets/sheet1.xml")
     with open(path, "wb") as f:
         f.write(data)
 
 
-def inject_x14(data):
+def inject_x14(data, part="xl/worksheets/sheet1.xml"):
     src = zipfile.ZipFile(io.BytesIO(data))
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
         for info in src.infolist():
             payload = src.read(info.filename)
-            if info.filename == "xl/worksheets/sheet1.xml":
+            if info.filename == part:
                 xml = payload.decode()
                 xml = xml.replace(
                     "<worksheet ",
@@ -178,4 +181,5 @@ if __name__ == "__main__":
     os.makedirs(out, exist_ok=True)
     build_template(os.path.join(out, "template.xlsx"))
     build_results(os.path.join(out, "results"))
+    build_template(os.path.join(out, "template_renamed.xlsx"), "Sept Flights & Data", cover=True)
     print("fixtures in", out)

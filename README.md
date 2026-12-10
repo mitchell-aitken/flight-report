@@ -34,7 +34,7 @@ A Site # that matches neither Facility_ID nor FID is skipped. The log says "No t
 
 ## 3. Flight report template
 
-One workbook. It must have a sheet named **Data Collection**. Row 1 is the header row. FID and Facility_ID are required. The app never overwrites these identity columns from the tablet, and it copies them onto any extra leak rows: FID, Facility_ID, Site Name, Inspection Type, Area, Site Latitude, Site Longitude, Facility Type.
+One workbook. The app fills the sheet named **Data Collection**. If there is no sheet with that name, it uses the first sheet whose row 1 has FID and Facility_ID, whatever it is called, and the log names the sheet it used. Row 1 is the header row. FID and Facility_ID are required. The app never overwrites these identity columns from the tablet, and it copies them onto any extra leak rows: FID, Facility_ID, Site Name, Inspection Type, Area, Site Latitude, Site Longitude, Facility Type.
 
 The detection columns the app fills, when the tablet has a value: Detection Date, Detection Time, End Time of Survey, Detection Type, Equipment, Component, Number of Tanks, Number of Flares, Magnitude, Persistence, HSE Observations, HSE Notes, Image URL, Video URL, Flyover Notes, Flare Pilot Lit?, and Any Tank Hatches Fully Open?.
 
