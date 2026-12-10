@@ -90,6 +90,20 @@ def norm_logs(logs):
 o_path, o_logs = run_original()
 p_path, p_logs = run_port()
 a, b = describe(o_path), describe(p_path)
+# Columns the web version fills with report defaults where the original left
+# them empty. Every other cell must match exactly.
+DEFAULT_COLS = {"Number of Flares": "P", "Any Tank Hatches Fully Open?": "Y",
+                "HSE Observations": "S", "Flare Pilot Lit?": "X"}
+def strip_defaults(rows, other):
+    keep = []
+    other_cells = {(r[0], r[1]) for r in other if len(r) == 7}
+    for r in rows:
+        if len(r) == 7 and r[0] == "Data Collection" and re.match(r"[A-Z]+", r[1]).group(0) in DEFAULT_COLS.values() \
+                and (r[0], r[1]) not in other_cells:
+            continue
+        keep.append(r)
+    return keep
+b = strip_defaults(b, a)
 diffs = [(x, y) for x, y in zip(a, b) if x != y]
 print("cells compared:", len(a), len(b))
 print("differences:", len(diffs) + abs(len(a) - len(b)))
@@ -99,6 +113,7 @@ lo, lp = norm_logs(o_logs), norm_logs(p_logs)
 # The original prints "Prompting for output file location..." from inside the merge;
 # in the web app the page logs that line itself, between merge and save.
 lo = [x for x in lo if x[1] != "Prompting for output file location..."]
+lp = [x for x in lp if not x[1].startswith(("Filled report defaults", "Flight details left blank", "Extra leak rows"))]
 print("log lines:", len(lo), len(lp), "identical:", lo == lp)
 for x, y in zip(lo, lp):
     if x != y:

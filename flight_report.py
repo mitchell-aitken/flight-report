@@ -6,6 +6,7 @@ File dialogs and message boxes are replaced by arguments, a log callback and
 a status callback. Files are passed in and returned as bytes.
 """
 
+import copy
 import io
 import re
 import traceback
@@ -84,7 +85,10 @@ class FlightReportV2:
 
     # Tablet wording → Validation-sheet wording. Keys are lowercase.
     FLIGHT_V2_SYNONYMS = {
-        'Detection Type': {},
+        'Detection Type': {
+            'maintenance': 'Vent',
+            'venting': 'Vent',
+        },
         'Magnitude': {},
         'Persistence': {},
         'Equipment': {
@@ -739,6 +743,199 @@ class FlightReportV2:
             return {}
         return pin_coordinates
 
+    # Flight details typed on the page → template header.
+    FLIGHT_DETAIL_HEADERS = (
+        'Was Daily Verification Check Complete?',
+        'Monitoring Instrument Used',
+        'Technician Name',
+        'Wind Speed (Knots)',
+        'Temperature (F)',
+        'Weather Conditions',
+    )
+    UNCONTROLLED_HEADER = 'Are Any Uncontrolled Emissions From Control Devices Visible With The OGI camera?'
+    NO_FLARE = 'N/A - No Control Device(s) On-Site'
+    NO_TANKS = 'N/A - No Tanks On-Site'
+
+    @staticmethod
+    def _as_count(value):
+        if value is None:
+            return None
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return int(value)
+        text = str(value).strip()
+        if re.fullmatch(r"\d+(\.0+)?", text):
+            return int(float(text))
+        return None
+
+    def _allowed(self, dropdowns, header, value):
+        """value spelled as the dropdown has it, or value itself when the column has no list."""
+        allowed = dropdowns.get(header)
+        if not allowed:
+            return value
+        canonical, status = self._snap_dropdown(value, allowed, {})
+        return canonical if status in ("match", "synonym") else None
+
+    _FLARE_NOT_LIT = re.compile(r"flare\s*(?:is\s*)?(?:not|un)\s*-?\s*lit|\bunlit\b|flare\s*out\b", re.I)
+    _FLARE_LIT = re.compile(r"flare\s*(?:is\s*)?lit", re.I)
+
+    def _flare_state_from_notes(self, ws, headers, rows):
+        """'Yes' or 'No' when HSE Notes or Flyover Notes say the flare is lit or not."""
+        cols = [self._lookup_header(headers, h) for h in ("HSE Notes", "Flyover Notes")]
+        found = None
+        for row in rows:
+            for c in cols:
+                if c is None:
+                    continue
+                text = ws.cell(row, c).value
+                if not text:
+                    continue
+                text = str(text)
+                if self._FLARE_NOT_LIT.search(text):
+                    return "No"
+                if self._FLARE_LIT.search(text):
+                    found = "Yes"
+        return found
+
+    def _apply_report_defaults(self, ws, headers, dropdowns, site_groups, flight_details):
+        """Fill the columns a finished report always has but the tablet does not record.
+
+        Only empty cells on filled rows are written, and only when the column exists.
+        """
+        def col(name):
+            return self._lookup_header(headers, name)
+
+        def empty(row, c):
+            v = ws.cell(row, c).value
+            return v is None or str(v).strip() == ""
+
+        filled = {}
+
+        def put(row, c, header, value):
+            if c is None or value is None or not empty(row, c):
+                return
+            value = self._allowed(dropdowns, header, value)
+            if value is None:
+                return
+            if self._write_flight_v2_cell(ws, row, c, value) is not None:
+                filled[header] = filled.get(header, 0) + 1
+
+        flares_c = col("Number of Flares")
+        tanks_c = col("Number of Tanks")
+        lit_c = col("Flare Pilot Lit?")
+        hatch_c = col("Any Tank Hatches Fully Open?")
+        hse_c = col("HSE Observations")
+        type_c = col("Detection Type")
+        unc_c = col(self.UNCONTROLLED_HEADER)
+
+        details = []
+        for header in self.FLIGHT_DETAIL_HEADERS:
+            raw = flight_details.get(header)
+            if raw is None or str(raw).strip() == "":
+                continue
+            value = str(raw).strip()
+            if header in ("Wind Speed (Knots)", "Temperature (F)"):
+                try:
+                    number = float(value)
+                    value = int(number) if number.is_integer() else number
+                except ValueError:
+                    pass
+            details.append((header, col(header), value))
+
+        for parent, rows in site_groups.items():
+            # One Lit/Unlit answer applies to every row at the site.
+            site_lit = None
+            if lit_c is not None:
+                for row in rows:
+                    v = ws.cell(row, lit_c).value
+                    if v not in (None, "") and str(v).strip() != self.NO_FLARE:
+                        site_lit = v
+                        break
+            if site_lit is None:
+                site_lit = self._flare_state_from_notes(ws, headers, rows)
+            site_flares = None
+            if flares_c is not None:
+                for row in rows:
+                    n = self._as_count(ws.cell(row, flares_c).value)
+                    if n is not None:
+                        site_flares = n if site_flares is None else max(site_flares, n)
+            for row in rows:
+                if flares_c is not None and empty(row, flares_c):
+                    if site_flares is not None:
+                        guess = site_flares
+                    elif site_lit is not None:
+                        guess = 1  # the notes or tablet say there is a flare
+                    else:
+                        guess = 0
+                    put(row, flares_c, "Number of Flares", guess)
+                flares = self._as_count(ws.cell(row, flares_c).value) if flares_c else None
+                if lit_c is not None:
+                    if flares == 0:
+                        put(row, lit_c, "Flare Pilot Lit?", self.NO_FLARE)
+                    elif site_lit is not None:
+                        put(row, lit_c, "Flare Pilot Lit?", site_lit)
+                if hatch_c is not None:
+                    tanks = self._as_count(ws.cell(row, tanks_c).value) if tanks_c else None
+                    put(row, hatch_c, "Any Tank Hatches Fully Open?", self.NO_TANKS if tanks == 0 else "No")
+                if hse_c is not None:
+                    put(row, hse_c, "HSE Observations", "No")
+                if unc_c is not None and type_c is not None:
+                    dtype = ws.cell(row, type_c).value
+                    if dtype not in (None, ""):
+                        is_leak = str(dtype).strip().lower() == "leak"
+                        put(row, unc_c, self.UNCONTROLLED_HEADER, "Yes" if is_leak else "No")
+                for header, c, value in details:
+                    put(row, c, header, value)
+
+        if filled:
+            self.log("Filled report defaults: " + ", ".join(f"{h} ({n})" for h, n in filled.items()))
+        missing = [h for h in self.FLIGHT_DETAIL_HEADERS
+                   if col(h) is not None and not any(h == d[0] for d in details)]
+        if missing and site_groups:
+            self.log("Flight details left blank (not entered on the page): " + ", ".join(missing), "WARNING")
+
+    def _group_extra_rows(self, ws, keyed_rows, site_groups):
+        """Move each extra leak row directly under its site's row."""
+        if not keyed_rows:
+            return
+        first = min(keyed_rows)
+        last = ws.max_row
+        max_col = ws.max_column
+        for r in range(first, last + 1):
+            for c in range(1, max_col + 1):
+                if self._cell_is_formula(ws.cell(r, c)):
+                    self.log("Extra leak rows stay at the bottom: the sheet has formulas in its data rows.")
+                    return
+        children = {}
+        all_children = set()
+        for parent, rows in site_groups.items():
+            extra = [r for r in rows if r != parent]
+            children[parent] = extra
+            all_children.update(extra)
+        order = []
+        for r in range(first, last + 1):
+            if r in all_children:
+                continue
+            order.append(r)
+            order.extend(children.get(r, []))
+        if order == list(range(first, last + 1)):
+            return
+        snapshot = {}
+        for r in order:
+            cells = []
+            for c in range(1, max_col + 1):
+                cell = ws.cell(r, c)
+                cells.append((cell.value, cell._style, cell.hyperlink.target if cell.hyperlink else None))
+            snapshot[r] = cells
+        for new_r, old_r in enumerate(order, start=first):
+            for c, (value, style, link) in enumerate(snapshot[old_r], start=1):
+                cell = ws.cell(new_r, c)
+                cell.hyperlink = None
+                cell.value = value
+                cell._style = copy.copy(style)
+                if link:
+                    cell.hyperlink = Hyperlink(ref=cell.coordinate, target=link)
+        self.log("Extra leak rows placed directly under their site.")
+
     @staticmethod
     def _has_id_headers(worksheet):
         if not hasattr(worksheet, "max_column"):
@@ -747,7 +944,7 @@ class FlightReportV2:
         return "FID" in headers and "Facility_ID" in headers
 
     # ── Main merge ────────────────────────────────────────────────────
-    def populate(self, template_name, template_bytes, result_files, kmz_selected=False, kmz_name=None, kmz_bytes=None):
+    def populate(self, template_name, template_bytes, result_files, kmz_selected=False, kmz_name=None, kmz_bytes=None, flight_details=None):
         """Fill the Flight Report V2 template from every results file in a folder.
 
         Returns (workbook, x14_ext, matched). Call save() afterwards with the
@@ -860,6 +1057,11 @@ class FlightReportV2:
             self.log(f"Template Facility_ID entries: {len(fac_rows)}")
             self.log(f"Template FID entries: {len(fid_rows)}")
 
+            fac_first = {k: v[0] for k, v in fac_rows.items()}
+            fid_first = {k: v[0] for k, v in fid_rows.items()}
+            # Template site row → the rows filled for that site, in order.
+            site_groups = {}
+
             records = self._load_flight_v2_folder(result_files)
 
             self.status("Populating Flight Report...")
@@ -927,12 +1129,24 @@ class FlightReportV2:
                     identity_values, identity_formats = snapshot
                     while row_has_formula(next_row):
                         next_row += 1
+                    # The new row looks like its site's row (borders, fills, fonts).
+                    style_from = (fac_first if key_name == "Facility_ID" else fid_first).get(site_key)
+                    if style_from:
+                        for c in range(1, tmpl_ws.max_column + 1):
+                            src = tmpl_ws.cell(style_from, c)
+                            if src.has_style:
+                                tmpl_ws.cell(next_row, c)._style = copy.copy(src._style)
                     tmpl_row = self._append_flight_v2_row(
                         tmpl_ws, tmpl_headers, identity_values, identity_formats, next_row
                     )
                     used_rows.add(tmpl_row)
                     next_row += 1
                     appended += 1
+
+                parent = (fac_first if key_name == "Facility_ID" else fid_first).get(site_key, tmpl_row)
+                group = site_groups.setdefault(parent, [])
+                if tmpl_row not in group:
+                    group.append(tmpl_row)
 
                 if legacy:
                     self._fill_legacy_row(tmpl_ws, tmpl_headers, tmpl_row, record, source_label, legacy_state)
@@ -1050,6 +1264,12 @@ class FlightReportV2:
                         f"  Populated template row {tmpl_row} from Site # '{site_key}' "
                         f"using {key_name}"
                     )
+
+            self._apply_report_defaults(
+                tmpl_ws, tmpl_headers, dropdowns, site_groups, flight_details or {}
+            )
+            if appended:
+                self._group_extra_rows(tmpl_ws, keyed_rows, site_groups)
 
             if legacy:
                 self.log(f"Columns filled by name: {', '.join(sorted(legacy_state['columns'])) or 'none'}")

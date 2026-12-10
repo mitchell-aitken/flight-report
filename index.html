@@ -84,6 +84,18 @@
     width: 100%;
     color: #1e1e1e;
   }
+  .details {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px 14px;
+    align-items: end;
+  }
+  @media (max-width: 720px) { .details { grid-template-columns: 1fr; } }
+  .details label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); width: 100%; }
+  .details input, .details select {
+    font: inherit; font-size: 14px; padding: 5px 7px; border-radius: 4px;
+    border: 1px solid #666; background: #1e1e1e; color: var(--text);
+  }
   .log-box { flex: 1; min-height: 260px; }
   .log-box fieldset { height: 100%; align-items: stretch; }
   #log {
@@ -139,6 +151,16 @@
     </fieldset>
   </div>
 
+  <fieldset class="details">
+    <legend>Flight Details (written on every filled row, when the template has these columns)</legend>
+    <label>Technician Name<input id="d_tech" data-col="Technician Name" type="text"></label>
+    <label>Wind Speed (Knots)<input id="d_wind" data-col="Wind Speed (Knots)" type="number" step="any"></label>
+    <label>Temperature (F)<input id="d_temp" data-col="Temperature (F)" type="number" step="any"></label>
+    <label>Weather Conditions<select id="d_weather" data-col="Weather Conditions"><option></option><option>Sunny</option><option>Cloudy</option></select></label>
+    <label>Monitoring Instrument Used<input id="d_inst" data-col="Monitoring Instrument Used" type="text" value="GSS 512"></label>
+    <label>Daily Verification Check Complete?<select id="d_verify" data-col="Was Daily Verification Check Complete?"><option></option><option selected>Yes</option><option>No</option></select></label>
+  </fieldset>
+
   <button type="button" id="merge">MERGE</button>
 
   <div class="log-box">
@@ -178,6 +200,23 @@
     logEl.scrollTop = logEl.scrollHeight;
   }
   const setStatus = (text) => { statusEl.textContent = text; };
+
+  // Flight details are remembered in this browser between visits.
+  const detailInputs = Array.from(document.querySelectorAll("[data-col]"));
+  for (const el of detailInputs) {
+    try {
+      const saved = localStorage.getItem("fr_detail_" + el.id);
+      if (saved !== null) el.value = saved;
+    } catch (e) { /* storage unavailable */ }
+    el.addEventListener("change", () => {
+      try { localStorage.setItem("fr_detail_" + el.id, el.value); } catch (e) { /* ignore */ }
+    });
+  }
+  const flightDetails = () => {
+    const out = {};
+    for (const el of detailInputs) out[el.dataset.col] = el.value.trim();
+    return out;
+  };
 
   const state = { template: null, results: null, folderName: null, kmz: null, busy: false };
 
@@ -349,6 +388,7 @@
           kmzSelected: !!state.kmz,
           kmzName: state.kmz ? state.kmz.name : undefined,
           kmzData: kmzData,
+          details: flightDetails(),
         },
         [templateData.buffer, ...files.map((f) => f.data.buffer), ...(kmzData ? [kmzData.buffer] : [])]
       );

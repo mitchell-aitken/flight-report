@@ -16,6 +16,8 @@ The window has three boxes. Only the template is required.
 - **Results Folder.** A folder of tablet workbooks for this report. Every date in the folder is included. If the folder is empty (or you skip this box), the template is still saved, with no detections filled in, and the log says so. Only files directly inside the folder are read, not subfolders. Your browser may ask you to confirm that the site can read the folder; it is only read locally.
 - **KMZ File.** Optional. With a V2 template, leave this empty: that report does not use KMZ coordinates. With an older template that has Source Latitude and Source Longitude columns (see below), each tablet row's Pin # is looked up in the KMZ and its coordinates go into those columns.
 
+Under **Flight Details**, enter the technician, wind speed, temperature and weather for the flight, and check the instrument and daily verification answers. They go on every filled row. The page remembers them in your browser for next time, so update them each flight. Anything left blank stays blank, and the log says so.
+
 Click **MERGE**, then choose a file name. In Chrome and Edge you get a normal Save As window; in other browsers you type a name and the file goes to your Downloads folder. The app saves a separate .xlsx. It does not change the template. Sheet protection is turned off on that saved copy so you can edit it.
 
 Read the on-screen log before you close the page. Click **Save Log** to keep a copy as `csvmerge_log_<date>_<time>.txt`.
@@ -24,11 +26,19 @@ Read the on-screen log before you close the page. Click **Save Log** to keep a c
 
 - Reads the first sheet of every .xlsx and .xlsm in the results folder. Excel lock files (`~$...`) are skipped.
 - Matches the tablet Site # to Facility_ID. If that fails, it tries FID. 2, 2.0, and "2" are treated as the same id.
-- Fills the site's existing row with the first leak. Each additional leak at that site is a new row under it.
+- Fills the site's existing row with the first leak. Each additional leak at that site is a new row directly under it, with the same formatting. (In a sheet that has formulas in its data rows, extra rows go at the bottom instead.)
 - If the same leak shows up in more than one file, one copy is kept: the row with more filled cells.
 - Rewrites known tablet words to the Validation-sheet dropdown spelling. A value that is not on the list is left blank and written to the log.
 - Sets End Time of Survey to the detection time plus 2 minutes.
 - Copies PICTURE and VIDEO hyperlinks onto Image URL and Video URL.
+- Fills the columns a finished report always has but the tablet does not record, only where the cell is still empty:
+  - **Flare Pilot Lit?**: "N/A - No Control Device(s) On-Site" when Number of Flares is 0. Otherwise Yes or No from the tablet's Lit/Unlit, or from HSE Notes / Flyover Notes that say "flare lit" or "flare not lit". One site gets one answer on all its rows.
+  - **Number of Flares**: the site's count from the tablet; 1 when only the notes mention a flare; otherwise 0.
+  - **Any Tank Hatches Fully Open?**: No, or "N/A - No Tanks On-Site" when Number of Tanks is 0. (Open Tank on the tablet still makes it Yes.)
+  - **HSE Observations**: No.
+  - **Are Any Uncontrolled Emissions From Control Devices Visible With The OGI camera?**: Yes on Leak rows, No on Vent and No Emission rows.
+  - The six **Flight Details** from the page.
+- Tablet "Maintenance" becomes Detection Type "Vent".
 
 A Site # that matches neither Facility_ID nor FID is skipped. The log says "No template match" for that row.
 
@@ -51,6 +61,16 @@ Some templates, such as the September one, name their columns like the tablet fi
 - If you pick a KMZ, Source Latitude and Source Longitude are filled from the tablet's Pin #, but only where they are empty.
 
 The log lists which columns were filled by name.
+
+### Making a template from Ovintiv's site list
+
+Ovintiv sends a plain site list (FID, Facility ID, NAME, FIELD, AREA, LATITUDE, LONGITUDE). Turn it into a proper V2 template with:
+
+```
+python tools/make_template.py SITE_LIST.xlsx Ovintiv_Template_<Month>_V2.xlsx
+```
+
+That gives the Data Collection sheet with all 32 report columns in the final-report layout (widths, borders, highlighted columns, filter), the Validation sheet with its named lists, and the dropdown on every list column. NAME becomes Site Name, FIELD becomes Inspection Type, LATITUDE/LONGITUDE become Site Latitude/Longitude, and Facility Type is set to Battery unless you pass `--facility-type`. Sites added after the list was sent need a row added before the merge, or their tablet rows are skipped as "No template match".
 
 ## 4. Tablet results
 
@@ -111,6 +131,7 @@ The merge is not the finished report. Open the saved workbook in Excel and compl
 | `index.html` | The page: three boxes, MERGE, log, status bar. |
 | `worker.js` | Loads Pyodide and openpyxl and runs the merge off the page's main thread. |
 | `flight_report.py` | The Flight Report V2 merge logic from `csvmerge.py`, without the Tk window. Also runs from the command line: `python flight_report.py TEMPLATE.xlsx RESULTS_FOLDER OUTPUT.xlsx` |
+| `tools/make_template.py` | Builds a V2 template from Ovintiv's site list. |
 | `desktop/csvmerge.py` | The original desktop app, unchanged. |
 | `tests/` | Builds a sample template and results folder and checks that the web version's output matches `csvmerge.py` cell for cell. |
 

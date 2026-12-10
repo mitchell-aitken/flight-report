@@ -30,13 +30,13 @@ from flight_report import FlightReportV2, MergeError
 
 _pending = {}
 
-def run_merge(template_name, template_data, names, datas, kmz_selected, kmz_name, kmz_data, log_cb, status_cb):
+def run_merge(template_name, template_data, names, datas, kmz_selected, kmz_name, kmz_data, details, log_cb, status_cb):
     app = FlightReportV2(log=lambda m, l: log_cb(m, l), status=lambda m: status_cb(m))
     files = [(str(n), bytes(d.to_py())) for n, d in zip(names, datas)]
     _pending.clear()
     try:
         kmz_bytes = bytes(kmz_data.to_py()) if kmz_data is not None else None
-        wb, ext, matched = app.populate(str(template_name), bytes(template_data.to_py()), files, bool(kmz_selected), str(kmz_name) if kmz_name is not None else None, kmz_bytes)
+        wb, ext, matched = app.populate(str(template_name), bytes(template_data.to_py()), files, bool(kmz_selected), str(kmz_name) if kmz_name is not None else None, kmz_bytes, dict(details.to_py()) if details is not None else None)
     except MergeError as exc:
         return str(exc)
     _pending.update(app=app, wb=wb, ext=ext, matched=matched)
@@ -76,6 +76,7 @@ self.onmessage = async (event) => {
         msg.kmzSelected,
         msg.kmzName,
         msg.kmzData,
+        msg.details,
         log,
         status
       );
