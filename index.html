@@ -339,6 +339,7 @@
       for (const f of state.results || []) {
         files.push({ name: f.name, data: new Uint8Array(await f.arrayBuffer()) });
       }
+      const kmzData = state.kmz ? new Uint8Array(await state.kmz.arrayBuffer()) : undefined;
       const merged = await ask(
         {
           type: "merge",
@@ -346,8 +347,10 @@
           templateData,
           files,
           kmzSelected: !!state.kmz,
+          kmzName: state.kmz ? state.kmz.name : undefined,
+          kmzData: kmzData,
         },
-        [templateData.buffer, ...files.map((f) => f.data.buffer)]
+        [templateData.buffer, ...files.map((f) => f.data.buffer), ...(kmzData ? [kmzData.buffer] : [])]
       );
       if (merged.type === "error") {
         showError(merged.message);

@@ -14,7 +14,7 @@ The window has three boxes. Only the template is required.
 
 - **Flight Report Template (V2).** The Ovintiv Excel template (.xlsx or .xlsm).
 - **Results Folder.** A folder of tablet workbooks for this report. Every date in the folder is included. If the folder is empty (or you skip this box), the template is still saved, with no detections filled in, and the log says so. Only files directly inside the folder are read, not subfolders. Your browser may ask you to confirm that the site can read the folder; it is only read locally.
-- **KMZ File.** Leave this empty. This report does not write KMZ coordinates into the site latitude or longitude.
+- **KMZ File.** Optional. With a V2 template, leave this empty: that report does not use KMZ coordinates. With an older template that has Source Latitude and Source Longitude columns (see below), each tablet row's Pin # is looked up in the KMZ and its coordinates go into those columns.
 
 Click **MERGE**, then choose a file name. In Chrome and Edge you get a normal Save As window; in other browsers you type a name and the file goes to your Downloads folder. The app saves a separate .xlsx. It does not change the template. Sheet protection is turned off on that saved copy so you can edit it.
 
@@ -39,6 +39,18 @@ One workbook. The app fills the sheet named **Data Collection**. If there is no 
 The detection columns the app fills, when the tablet has a value: Detection Date, Detection Time, End Time of Survey, Detection Type, Equipment, Component, Number of Tanks, Number of Flares, Magnitude, Persistence, HSE Observations, HSE Notes, Image URL, Video URL, Flyover Notes, Flare Pilot Lit?, and Any Tank Hatches Fully Open?.
 
 Dropdown lists come from the Validation sheet (defined names Emission_Type, Size, Persistence, Equipment, Component, Flare_Unlit, and Tank_Hatches). Do not reword those lists.
+
+### Older templates (tablet column names)
+
+Some templates, such as the September one, name their columns like the tablet file: Date, Time, Emission Classification, Equipment_Type, Component_Type, PICTURE, VIDEO, General Notes, and so on. The app spots this when the template has no Detection Date, Detection Time or Detection Type column. Then:
+
+- Each tablet column goes into the template column with the same name (capitalization and extra spaces do not matter). Gen. Notes goes into General Notes.
+- Values are copied as written: there are no Validation lists to check them against, and tablet words such as "tank" are not rewritten. Date becomes a real date (mm/dd/yyyy), and # of Tanks and # of Flares become numbers.
+- PICTURE and VIDEO keep their hyperlinks.
+- Extra leak rows get the site's FID, Facility_ID, NAME, FIELD, COUNTY, AREA, LATITUDE and LONGITUDE from the template.
+- If you pick a KMZ, Source Latitude and Source Longitude are filled from the tablet's Pin #, but only where they are empty.
+
+The log lists which columns were filled by name.
 
 ## 4. Tablet results
 
