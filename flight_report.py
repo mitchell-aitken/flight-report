@@ -1155,6 +1155,17 @@ class FlightReportV2:
                         break
             if site_lit is None:
                 site_lit = self._flare_state_from_notes(ws, headers, rows)
+            site_emission = type_c is not None and any(
+                self._is_emission(ws.cell(r, type_c).value) for r in rows)
+            if site_lit == "No" and not site_emission:
+                # Checklist #12/#13: "not lit" only when emissions are visible from the flare.
+                for r in rows:
+                    if lit_c is not None and str(ws.cell(r, lit_c).value or "").strip() == "No":
+                        self._write_flight_v2_cell(ws, r, lit_c, None)
+                self._qa_add("issues", ws, headers, rows[0], "12/13",
+                             "Flare marked not lit, but the site has no emissions. Flare Pilot Lit? left blank: "
+                             "check the video (no flame with no flow is normal for a candlestick flare).")
+                site_lit = None
             site_flares = None
             if flares_c is not None:
                 for row in rows:
@@ -1190,6 +1201,7 @@ class FlightReportV2:
                         put(row, unc_c, self.UNCONTROLLED_HEADER, "Yes" if is_leak else "No")
                 for header, c, value in details:
                     put(row, c, header, value)
+                self._checklist_fixes(ws, headers, dropdowns, row)
 
         if filled:
             self.log("Filled report defaults: " + ", ".join(f"{h} ({n})" for h, n in filled.items()))
@@ -1197,6 +1209,258 @@ class FlightReportV2:
                    if col(h) is not None and not any(h == d[0] for d in details)]
         if missing and site_groups:
             self.log("Flight details left blank (not entered on the page): " + ", ".join(missing), "WARNING")
+
+    @staticmethod
+    def _is_emission(value):
+        text = re.sub(r"\s+", " ", str(value or "").strip().lower())
+        return bool(text) and text not in ("no emission", "no emissions", "none", "n/a")
+
+    def _row_label(self, ws, headers, row):
+        def get(name):
+            c = self._lookup_header(headers, name)
+            return ws.cell(row, c).value if c else None
+        return get("FID"), get("Facility_ID"), get("Site Name") or get("NAME"), get("Detection Time")
+
+    def _qa_add(self, kind, ws, headers, row, check, text, row_number=None):
+        fid, fac, site, clock = self._row_label(ws, headers, row)
+        self._qa[kind].append({
+            "row": row_number, "fid": fid, "facility_id": fac, "site": site,
+            "time": clock, "check": check, "text": text,
+        })
+
+    def _notes_text(self, ws, headers, row):
+        parts = []
+        for name in ("HSE Notes", "Flyover Notes"):
+            c = self._lookup_header(headers, name)
+            if c and ws.cell(row, c).value:
+                parts.append(str(ws.cell(row, c).value))
+        return " / ".join(parts)
+
+    def _checklist_fixes(self, ws, headers, dropdowns, row):
+        """Checklist rules with a clear answer, applied to one filled row."""
+        def col(name):
+            return self._lookup_header(headers, name)
+
+        def val(name):
+            c = col(name)
+            return ws.cell(row, c).value if c else None
+
+        def set_val(name, value):
+            c = col(name)
+            if c is None:
+                return False
+            value = self._allowed(dropdowns, name, value)
+            if value is None:
+                return False
+            return self._write_flight_v2_cell(ws, row, c, value) is not None
+
+        emission = self._is_emission(val("Detection Type"))
+        notes = self._notes_text(ws, headers, row)
+
+        # #24: emissions from an unlit flare → Component Other, Flare Pilot Lit? No.
+        if row in self._unlit_rows and emission:
+            changed = []
+            if not val("Component") and set_val("Component", "Other"):
+                changed.append("Component = Other")
+            if not val("Equipment") and set_val("Equipment", "Flare/Combustor"):
+                changed.append("Equipment = Flare/Combustor")
+            if changed:
+                self._qa_add("fixes", ws, headers, row, "24", "Unlit flare with emissions: " + ", ".join(changed) + ".")
+
+        # #23: threaded piping → Component Connector.
+        if emission and re.search(r"thread", notes, re.I):
+            comp = str(val("Component") or "").strip()
+            if comp in ("", "Other"):
+                changed = []
+                if set_val("Component", "Connector"):
+                    changed.append("Component = Connector")
+                if not val("Equipment") and set_val("Equipment", "Piping"):
+                    changed.append("Equipment = Piping")
+                if changed:
+                    self._qa_add("fixes", ws, headers, row, "23",
+                                 "Notes mention threaded piping: " + ", ".join(changed) + ".")
+
+    # Words that say a note describes more than one leak.
+    _MANY = re.compile(r"\b(multiple|several|many)\b|\b(\d+)\s*(?:lg\s*|sm\s*|small\s*|large\s*)?(?:lks|leaks|vents|hatches)\b", re.I)
+    _STOP = {"battery", "batteries", "the", "and", "of", "a", "facility", "site", "tank", "tanks", "mp4", "mov",
+             "jpg", "jpeg", "png", "pic", "pics", "leak", "leaks", "vent", "venting", "hatch", "prv", "video"}
+
+    def _tokens(self, text):
+        return {t for t in re.findall(r"[a-z0-9]+", str(text or "").lower())
+                if t not in self._STOP and (len(t) > 2 or t.isdigit())}
+
+    def run_qa(self, ws, headers, dropdowns):
+        """Checklist items the data can show, as issues for the QA report."""
+        def col(name):
+            return self._lookup_header(headers, name)
+
+        c_type, c_time, c_end, c_date = col("Detection Type"), col("Detection Time"), col("End Time of Survey"), col("Detection Date")
+        c_equip, c_comp, c_lit = col("Equipment"), col("Component"), col("Flare Pilot Lit?")
+        c_flares, c_img, c_vid = col("Number of Flares"), col("Image URL"), col("Video URL")
+        c_fac, c_site, c_fid = col("Facility_ID"), col("Site Name"), col("FID")
+        if c_type is None or c_fid is None:
+            return
+
+        filled = []
+        for r in range(2, ws.max_row + 1):
+            if self._cell_is_formula(ws.cell(r, c_fid)):
+                continue
+            if ws.cell(r, c_type).value not in (None, "") or (c_date and ws.cell(r, c_date).value not in (None, "")):
+                filled.append(r)
+
+        def v(r, c):
+            return ws.cell(r, c).value if c else None
+
+        def issue(r, check, text):
+            self._qa_add("issues", ws, headers, r, check, text, row_number=r)
+
+        by_site = {}
+        for r in filled:
+            by_site.setdefault(str(v(r, c_fid)), []).append(r)
+
+        img_sites = {}
+        for r in filled:
+            dtype = str(v(r, c_type) or "").strip()
+            emission = self._is_emission(dtype)
+            notes = self._notes_text(ws, headers, r)
+            low = notes.lower()
+
+            # #7 Facility ID
+            if c_fac and v(r, c_fac) in (None, ""):
+                issue(r, "7", "Facility_ID is blank.")
+            # #5 / #6 / #20 dropdown wording
+            for name, allowed in dropdowns.items():
+                c = col(name)
+                value = v(r, c)
+                if c and value not in (None, "") and allowed:
+                    _, status = self._snap_dropdown(value, allowed, {})
+                    if status != "match" or str(value).strip() not in allowed:
+                        issue(r, "5/20", f"{name} '{value}' is not written exactly as the dropdown option.")
+            # #3 / #4 / #10 say exactly what is leaking
+            if emission:
+                if c_equip and v(r, c_equip) in (None, ""):
+                    issue(r, "3/10", f"{dtype} with no Equipment. Name the equipment (tank vs heater treater, flare vs T-bar).")
+                if c_comp and v(r, c_comp) in (None, ""):
+                    issue(r, "3/4", f"{dtype} with no Component.")
+            if re.fullmatch(r"\s*(emissions?( observed)?|leak(s)?|vent(s|ing)?)\s*", low or "x"):
+                issue(r, "4", f"Notes are too vague: '{notes}'.")
+            # #1 / #2 one row per leak
+            m = self._MANY.search(notes)
+            if m:
+                site_rows = [x for x in by_site.get(str(v(r, c_fid)), []) if self._is_emission(v(x, c_type))]
+                wanted = int(m.group(2)) if m.group(2) else 2
+                if len(site_rows) < wanted:
+                    issue(r, "1/2", f"Notes say '{m.group(0)}' but the site has {len(site_rows)} leak/vent row(s). "
+                                    "Give each leak its own row.")
+            # #9 permitted venting is not a leak
+            if "permit" in low and dtype.lower() == "leak":
+                issue(r, "9", "Notes mention permitted venting but Detection Type is Leak. Use Vent if it is allowed to vent.")
+            # #11 T-bar vs flare
+            if re.search(r"t[\s-]?bar", low):
+                if str(v(r, c_equip) or "") == "Flare/Combustor" or str(v(r, c_lit) or "").strip() == "No":
+                    issue(r, "11", "Notes mention a T-bar but the row is coded as a flare / unlit flare. Do not mark a T-bar as an unlit flare.")
+            # #12 / #13 / #14 flares
+            lit = str(v(r, c_lit) or "").strip()
+            if lit == "No" and re.search(r"candle", low):
+                issue(r, "12", "Candlestick flare marked not lit. No flame with no flow is normal.")
+            if lit == "No" and re.search(r"\b(down|shut[\s-]?in|offline)\b", low):
+                issue(r, "14", "Notes say the site is down but the flare is marked not lit. Use N/A.")
+            flares = self._as_count(v(r, c_flares))
+            if flares == 0 and lit not in ("", self.NO_FLARE):
+                issue(r, "14", f"Number of Flares is 0 but Flare Pilot Lit? is '{lit}'. Use N/A.")
+            if flares and flares > 0 and lit == "":
+                issue(r, "13/14", "Site has a flare but Flare Pilot Lit? is blank. Check the video.")
+            # #24 unlit flare coding
+            if lit == "No" and emission and str(v(r, c_equip) or "") == "Flare/Combustor" and str(v(r, c_comp) or "") != "Other":
+                issue(r, "24", "Emissions from an unlit flare: Component should be Other.")
+            # #23 threaded piping
+            if emission and re.search(r"thread", low) and str(v(r, c_comp) or "") != "Connector":
+                issue(r, "23", "Notes mention threaded piping: Component should be Connector.")
+            # #15 / #16 / #18 video and photo
+            vid_text = v(r, c_vid)
+            if emission and c_vid and vid_text in (None, ""):
+                issue(r, "15", f"{dtype} with no video. Check the video shows it, or remove the row.")
+            if emission and c_img and v(r, c_img) in (None, ""):
+                issue(r, "16", f"{dtype} with no photo attached.")
+            site_name = v(r, c_site)
+            for c, what in ((c_vid, "Video"), (c_img, "Photo")):
+                text = v(r, c)
+                if text and site_name:
+                    shown = str(text).rsplit("/", 1)[-1]
+                    if not (self._tokens(shown) & self._tokens(site_name)):
+                        issue(r, "16/19", f"{what} '{shown}' does not look like it belongs to '{site_name}'.")
+            cell = ws.cell(r, c_img) if c_img else None
+            if cell is not None and cell.hyperlink and cell.hyperlink.target:
+                img_sites.setdefault(cell.hyperlink.target, set()).add(str(v(r, c_fid)))
+            for c, what in ((c_img, "Image"), (c_vid, "Video")):
+                cell = ws.cell(r, c) if c else None
+                if cell is not None and cell.value and not (cell.hyperlink and cell.hyperlink.target):
+                    issue(r, "26", f"{what} URL has text but no link.")
+                elif cell is not None and cell.hyperlink and not str(cell.hyperlink.target).startswith(self.SHAREPOINT_SITES):
+                    issue(r, "26", f"{what} link does not start with {self.SHAREPOINT_SITES}.")
+            # #22 survey times
+            start, end = v(r, c_time), v(r, c_end)
+            if c_time and start in (None, ""):
+                issue(r, "22", "Detection Time is blank.")
+            elif c_end:
+                expected = self._flight_v2_end_time(start)
+                if end in (None, ""):
+                    issue(r, "22", "End Time of Survey is blank.")
+                elif expected and str(end).strip() != expected:
+                    issue(r, "22", f"End Time of Survey '{end}' is not detection time + 2 minutes ({expected}).")
+        for target, sites in img_sites.items():
+            if len(sites) > 1:
+                for r in filled:
+                    cell = ws.cell(r, c_img)
+                    if cell.hyperlink and cell.hyperlink.target == target:
+                        issue(r, "19", "The same photo link is used on more than one site.")
+
+    MANUAL_CHECKS = [
+        ("15/18", "Watch each video. Keep one row per real leak and remove rows where the video shows no emissions."),
+        ("16", "Confirm each photo and video shows the leak named on its row."),
+        ("17", "Leaks texted in during the flight appear correctly in the report."),
+        ("9", "Permitted venting is noted, not marked as a leak needing repair."),
+        ("10/11", "Tank vs heater treater, and T-bar vs flare, are named correctly."),
+        ("21", "Final check: field notes → Excel row → equipment → video/photo all match."),
+        ("26", "Every Ovintiv contact on the list can open the pictures, videos and report."),
+        ("27/28", "Email the report to the agreed Ovintiv contacts within 48 hours."),
+    ]
+
+    def qa_report_bytes(self, report_name):
+        """A separate workbook with the checklist results. The report itself is not changed."""
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "QA Issues"
+        head = ["Type", "Checklist #", "Report row", "FID", "Facility_ID", "Site Name", "Detection Time", "What to check / what was changed"]
+        ws.append(head)
+        for kind, label in (("issues", "Check"), ("fixes", "Fixed")):
+            for item in self._qa[kind]:
+                ws.append([label, item["check"], item["row"], item["fid"], item["facility_id"], item["site"],
+                           item["time"], item["text"]])
+        bold = Font(bold=True)
+        for c in ws[1]:
+            c.font = bold
+        for letter, width in zip("ABCDEFGH", (8, 12, 11, 8, 12, 34, 15, 100)):
+            ws.column_dimensions[letter].width = width
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = f"A1:H{max(ws.max_row, 1)}"
+        manual = wb.create_sheet("Manual Checks")
+        manual.append(["Checklist #", "Do this before sending", "Done"])
+        for c in manual[1]:
+            c.font = bold
+        for check, text in self.MANUAL_CHECKS:
+            manual.append([check, text, ""])
+        manual.column_dimensions["A"].width = 12
+        manual.column_dimensions["B"].width = 100
+        manual.column_dimensions["C"].width = 8
+        info = wb.create_sheet("About")
+        info.append([f"QA report for {report_name}"])
+        info.append(["Built from the Ovintiv Flight Reporting QA Checklist. 'Fixed' rows were changed by the app; "
+                     "'Check' rows need a person to look. Report row numbers are rows on the Data Collection sheet."])
+        info.column_dimensions["A"].width = 140
+        buffer = io.BytesIO()
+        wb.save(buffer)
+        return buffer.getvalue()
 
     def _group_extra_rows(self, ws, keyed_rows, site_groups):
         """Move each extra leak row directly under its site's row."""
@@ -1261,6 +1525,8 @@ class FlightReportV2:
         self.log("Starting Flight Report V2 merge...")
         self._template_bytes = template_bytes
         self._links_fixed = 0
+        self._unlit_rows = set()
+        self._qa = {"fixes": [], "issues": []}
 
         if not template_name or template_bytes is None:
             self.log("Error: The Flight Report template must be selected.", "ERROR")
@@ -1561,6 +1827,8 @@ class FlightReportV2:
                         if target_col is not None and status in ("match", "synonym"):
                             self._write_flight_v2_cell(tmpl_ws, tmpl_row, target_col, canonical)
                             rerouted += 1
+                            if target_header == "Flare Pilot Lit?" and target_value == "No":
+                                self._unlit_rows.add(tmpl_row)
                         else:
                             self.log(
                                 f"{source_label} Site # '{site_key}': "
@@ -1598,6 +1866,15 @@ class FlightReportV2:
             )
             if appended:
                 self._group_extra_rows(tmpl_ws, keyed_rows, site_groups)
+            if not legacy:
+                self.run_qa(tmpl_ws, tmpl_headers, dropdowns)
+                fixes, issues = self._qa["fixes"], self._qa["issues"]
+                self.log(f"QA checklist: {len(fixes)} fix(es) made, {len(issues)} item(s) to check. "
+                         "Save the QA report to see them.")
+                for item in issues[:15]:
+                    self.log(f"  QA #{item['check']} row {item['row']} {item['site']}: {item['text']}", "WARNING")
+                if len(issues) > 15:
+                    self.log(f"  ... and {len(issues) - 15} more in the QA report.", "WARNING")
 
             if legacy:
                 self.log(f"Columns filled by name: {', '.join(sorted(legacy_state['columns'])) or 'none'}")

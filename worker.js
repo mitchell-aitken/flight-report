@@ -42,14 +42,22 @@ def run_merge(template_name, template_data, names, datas, kmz_selected, kmz_name
     _pending.update(app=app, wb=wb, ext=ext, matched=matched)
     return None
 
+_last = {}
+
 def run_save(output_name):
     p = _pending
     try:
-        return p["app"].save(p["wb"], p["ext"], p["matched"], str(output_name)), None
+        data = p["app"].save(p["wb"], p["ext"], p["matched"], str(output_name))
+        _last["app"] = p["app"]
+        return data, None
     except MergeError as exc:
         return None, str(exc)
     finally:
         p.clear()
+
+def run_qa_report(report_name):
+    app = _last.get("app")
+    return app.qa_report_bytes(str(report_name)) if app else None
 
 def cancel_save():
     _pending.clear()
@@ -94,6 +102,17 @@ self.onmessage = async (event) => {
       } else {
         const bytes = data instanceof Uint8Array ? data : data.toJs();
         self.postMessage({ type: "saved", outputName: msg.outputName, data: bytes }, [bytes.buffer]);
+      }
+    } else if (msg.type === "qa") {
+      const qa = glue.get("run_qa_report");
+      const result = qa(msg.reportName);
+      qa.destroy();
+      if (!result) {
+        post({ type: "error", message: "Run a merge first." });
+      } else {
+        const bytes = result instanceof Uint8Array ? result : result.toJs();
+        if (result.destroy) result.destroy();
+        self.postMessage({ type: "qa", data: bytes }, [bytes.buffer]);
       }
     } else if (msg.type === "cancel") {
       const cancel = glue.get("cancel_save");
