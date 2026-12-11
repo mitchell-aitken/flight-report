@@ -148,6 +148,7 @@ The merge is not the finished report. Open the saved workbook in Excel and compl
 | `index.html` | The page: three boxes, MERGE, log, status bar. |
 | `worker.js` | Loads Pyodide and openpyxl and runs the merge off the page's main thread. |
 | `flight_report.py` | The Flight Report V2 merge logic from `csvmerge.py`, without the Tk window. Also runs from the command line: `python flight_report.py TEMPLATE.xlsx RESULTS_FOLDER OUTPUT.xlsx` |
+| `samples/` | A sample V2 template (5 obviously fake sites) and a matching sample tablet results file, to try the app or start a new template from. |
 | `tools/make_template.py` | Builds a V2 template from Ovintiv's site list. |
 | `desktop/csvmerge.py` | The original desktop app, unchanged. |
 | `tests/` | Builds a sample template and results folder and checks that the web version's output matches `csvmerge.py` cell for cell. |
