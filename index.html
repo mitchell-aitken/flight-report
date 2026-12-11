@@ -168,7 +168,6 @@
       <legend>Log and Errors</legend>
       <div id="log" role="log" aria-live="polite"></div>
       <div class="log-actions">
-        <button type="button" id="saveQa" disabled title="Run a merge first">Save QA Report</button>
         <button type="button" id="saveLog">Save Log</button>
         <button type="button" id="clearLog">Clear Log</button>
       </div>
@@ -270,15 +269,6 @@
   $("clearLog").addEventListener("click", () => {
     logEl.textContent = "";
     log("Log cleared.");
-  });
-
-  $("saveQa").addEventListener("click", async () => {
-    if (!state.lastReport || state.busy) return;
-    const reply = await ask({ type: "qa", reportName: state.lastReport });
-    if (reply.type === "error") { showError(reply.message); return; }
-    const base = state.lastReport.replace(/\.[^.]+$/, "");
-    download(new Blob([reply.data], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), base + "_QA.xlsx");
-    log(`Saved ${base}_QA.xlsx`);
   });
 
   $("saveLog").addEventListener("click", () => {
@@ -431,10 +421,7 @@
       } else {
         download(blob, target.name);
       }
-      state.lastReport = target.name;
-      $("saveQa").disabled = false;
-      $("saveQa").title = "Checklist results for " + target.name;
-      log("Click Save QA Report for the checklist results (a separate file; the report itself is not changed).");
+
     } catch (err) {
       const text = `An error occurred during Flight Report V2 merge: ${err && err.message ? err.message : err}`;
       setStatus("Error during Flight Report V2 merge.");

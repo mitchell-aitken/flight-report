@@ -113,7 +113,7 @@ lo, lp = norm_logs(o_logs), norm_logs(p_logs)
 # The original prints "Prompting for output file location..." from inside the merge;
 # in the web app the page logs that line itself, between merge and save.
 lo = [x for x in lo if x[1] != "Prompting for output file location..."]
-lp = [x for x in lp if not x[1].startswith(("Filled report defaults", "Flight details left blank", "Extra leak rows", "Picture/video links", "QA checklist", "  QA #", "  ... and"))
+lp = [x for x in lp if not x[1].startswith(("Filled report defaults", "Flight details left blank", "Extra leak rows", "Picture/video links", "QA checklist", "  Fixed (checklist", "  Check (checklist"))
       and " link " not in x[1]]
 print("log lines:", len(lo), len(lp), "identical:", lo == lp)
 for x, y in zip(lo, lp):

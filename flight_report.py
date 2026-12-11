@@ -1415,53 +1415,6 @@ class FlightReportV2:
                     if cell.hyperlink and cell.hyperlink.target == target:
                         issue(r, "19", "The same photo link is used on more than one site.")
 
-    MANUAL_CHECKS = [
-        ("15/18", "Watch each video. Keep one row per real leak and remove rows where the video shows no emissions."),
-        ("16", "Confirm each photo and video shows the leak named on its row."),
-        ("17", "Leaks texted in during the flight appear correctly in the report."),
-        ("9", "Permitted venting is noted, not marked as a leak needing repair."),
-        ("10/11", "Tank vs heater treater, and T-bar vs flare, are named correctly."),
-        ("21", "Final check: field notes → Excel row → equipment → video/photo all match."),
-        ("26", "Every Ovintiv contact on the list can open the pictures, videos and report."),
-        ("27/28", "Email the report to the agreed Ovintiv contacts within 48 hours."),
-    ]
-
-    def qa_report_bytes(self, report_name):
-        """A separate workbook with the checklist results. The report itself is not changed."""
-        wb = openpyxl.Workbook()
-        ws = wb.active
-        ws.title = "QA Issues"
-        head = ["Type", "Checklist #", "Report row", "FID", "Facility_ID", "Site Name", "Detection Time", "What to check / what was changed"]
-        ws.append(head)
-        for kind, label in (("issues", "Check"), ("fixes", "Fixed")):
-            for item in self._qa[kind]:
-                ws.append([label, item["check"], item["row"], item["fid"], item["facility_id"], item["site"],
-                           item["time"], item["text"]])
-        bold = Font(bold=True)
-        for c in ws[1]:
-            c.font = bold
-        for letter, width in zip("ABCDEFGH", (8, 12, 11, 8, 12, 34, 15, 100)):
-            ws.column_dimensions[letter].width = width
-        ws.freeze_panes = "A2"
-        ws.auto_filter.ref = f"A1:H{max(ws.max_row, 1)}"
-        manual = wb.create_sheet("Manual Checks")
-        manual.append(["Checklist #", "Do this before sending", "Done"])
-        for c in manual[1]:
-            c.font = bold
-        for check, text in self.MANUAL_CHECKS:
-            manual.append([check, text, ""])
-        manual.column_dimensions["A"].width = 12
-        manual.column_dimensions["B"].width = 100
-        manual.column_dimensions["C"].width = 8
-        info = wb.create_sheet("About")
-        info.append([f"QA report for {report_name}"])
-        info.append(["Built from the Ovintiv Flight Reporting QA Checklist. 'Fixed' rows were changed by the app; "
-                     "'Check' rows need a person to look. Report row numbers are rows on the Data Collection sheet."])
-        info.column_dimensions["A"].width = 140
-        buffer = io.BytesIO()
-        wb.save(buffer)
-        return buffer.getvalue()
-
     def _group_extra_rows(self, ws, keyed_rows, site_groups):
         """Move each extra leak row directly under its site's row."""
         if not keyed_rows:
@@ -1869,12 +1822,12 @@ class FlightReportV2:
             if not legacy:
                 self.run_qa(tmpl_ws, tmpl_headers, dropdowns)
                 fixes, issues = self._qa["fixes"], self._qa["issues"]
-                self.log(f"QA checklist: {len(fixes)} fix(es) made, {len(issues)} item(s) to check. "
-                         "Save the QA report to see them.")
-                for item in issues[:15]:
-                    self.log(f"  QA #{item['check']} row {item['row']} {item['site']}: {item['text']}", "WARNING")
-                if len(issues) > 15:
-                    self.log(f"  ... and {len(issues) - 15} more in the QA report.", "WARNING")
+                self.log(f"QA checklist: {len(fixes)} fix(es) made, {len(issues)} item(s) to check.")
+                for item in fixes:
+                    self.log(f"  Fixed (checklist #{item['check']}) {item['site']}: {item['text']}")
+                for item in issues:
+                    where = f"row {item['row']} " if item['row'] else ""
+                    self.log(f"  Check (checklist #{item['check']}) {where}{item['site']}: {item['text']}", "WARNING")
 
             if legacy:
                 self.log(f"Columns filled by name: {', '.join(sorted(legacy_state['columns'])) or 'none'}")

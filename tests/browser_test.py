@@ -83,10 +83,6 @@ with sync_playwright() as p:
     print("downloaded:", download.suggested_filename)
     page.wait_for_timeout(300)
     print("status:", page.inner_text("#status"))
-    with page.expect_download() as dq:
-        page.click("#saveQa")
-    print("qa file:", dq.value.suggested_filename)
-    dq.value.save_as(os.path.join(OUT, "qa.xlsx"))
     with page.expect_download() as dl2:
         page.click("#saveLog")
     print("log file:", dl2.value.suggested_filename)

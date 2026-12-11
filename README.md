@@ -105,15 +105,15 @@ Image URL and Video URL are blue underlined links when the tablet cells had hype
 
 ## 6. QA checklist
 
-The merge applies the Ovintiv Flight Reporting QA Checklist as far as the data allows. After saving the report, click **Save QA Report** for `<report>_QA.xlsx`. It is a separate file: the report itself gets no extra sheets or highlights, so Ovintiv's upload is not affected (#20).
+While merging, the app goes through the Ovintiv Flight Reporting QA Checklist as far as the data allows. The report itself gets no extra sheets or highlights, so Ovintiv's upload is not affected (#20). The log lists every fix and every item to check, with the report row and checklist number. Click **Save Log** to keep it.
 
-**Fixed by the app** (listed as "Fixed" in the QA report):
+**Fixed during the merge:**
 - #24 Emissions from an unlit flare: Component = Other (Equipment = Flare/Combustor if blank), Flare Pilot Lit? = No.
 - #23 Notes that mention threaded piping: Component = Connector (Equipment = Piping if blank).
-- #12/#13 A flare is only marked not lit when the site has emissions. Otherwise Flare Pilot Lit? is left blank and flagged.
+- #12/#13 A flare is only marked not lit when the site has emissions. Otherwise Flare Pilot Lit? is left blank and listed to check.
 - #14 N/A when there is no flare; #22 end time = detection time + 2 minutes, per row; #7/#8 Facility ID and Inspection Type are copied from the template, never changed.
 
-**Flagged to check** (listed as "Check", with the report row):
+**Listed in the log to check:**
 - #1/#2 Notes say several leaks ("several vents", "2 lks") but the site has fewer leak/vent rows.
 - #3/#4/#10 Leak or Vent rows with no Equipment or Component; vague notes like "emissions observed".
 - #5/#20 Dropdown cells not written exactly as the Validation list.
@@ -122,10 +122,10 @@ The merge applies the Ovintiv Flight Reporting QA Checklist as far as the data a
 - #12/#13/#14 Candlestick or shut-in flares marked not lit; flares with no lit answer; 0 flares with a lit answer.
 - #15/#16 Leak or Vent rows with no video or photo.
 - #16/#19 Photo or video file names that do not look like the site name (often a typo, sometimes the wrong row); one photo link used on more than one site.
-- #22 Missing detection or end times, or end times that are not detection + 2 minutes.
+- #22 Missing detection or end times.
 - #26 Image/Video cells with no link, or links that do not start with `https://championx.sharepoint.com/sites/`.
 
-**Manual checks** (a tick list on the second sheet): watch every video (#15/#18), match photos and videos to rows (#16), text updates from the flight (#17), permitted venting (#9), tank vs heater treater and T-bar vs flare (#10/#11), the final notes → row → equipment → video check (#21), file access (#26), and emailing within 48 hours (#27/#28).
+Watching the videos, text updates from the flight, file access and emailing the report are still done by hand (section 7).
 
 ## 7. Finish it in Excel
 
