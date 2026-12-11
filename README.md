@@ -56,17 +56,20 @@ You can also pick the plain site list Ovintiv sends (FID, Facility ID, NAME, FIE
 
 ### Making a template from Ovintiv's site list
 
-Ovintiv sends a plain site list, in one of two layouts:
+The monthly template is the file the tablet starts from: one sheet, Data Collection, with FID, Facility_ID, NAME, FIELD, COUNTY, AREA, LATITUDE and LONGITUDE filled in for each site and the tablet columns (Date, Time, Emission Classification ... General Notes) left blank, like `Ovintiv_Template_November_1.xlsx`. The report columns (Detection Date, Flare Pilot Lit?, Validation sheet ...) are added by the merge, not by the template.
+
+Ovintiv sends the site list in one of two layouts:
 
 - FID, Facility ID, NAME, FIELD, AREA, LATITUDE, LONGITUDE (up to November 2026), or
-- Route, Facility Name, Facility ID, Facility Type, SLB Inspection Type, Latitude, Longitude, ... (December 2026 on). There is no FID, so sites are numbered 1, 2, 3 ... in the order of the list, and the tablet's Site # should use those numbers (or the Facility ID). Route goes into Area, SLB Inspection Type into Inspection Type, and "Tank Battery" becomes "Battery". A site with no Facility ID is kept with that cell blank, and the log names it.
- The app does this by itself during the merge. To build the template on its own (to look at it or hand-edit it first), run:
+- Route, Facility Name, Facility ID, Facility Type, SLB Inspection Type, Latitude, Longitude, ... (December 2026 on). There is no FID, so sites are numbered 1, 2, 3 ... in the order of the list. Route goes into AREA and SLB Inspection Type into FIELD. A site with no Facility ID is kept with that cell blank.
+
+Make the template with:
 
 ```
-python tools/make_template.py SITE_LIST.xlsx Ovintiv_Template_<Month>_V2.xlsx
+python tools/make_template.py SITE_LIST.xlsx Ovintiv_Template_<Month>_<Year>.xlsx
 ```
 
-That gives the Data Collection sheet with all 32 report columns in the final-report layout (widths, borders, highlighted columns, filter), the Validation sheet with its named lists, and the dropdown on every list column. NAME becomes Site Name, FIELD becomes Inspection Type, LATITUDE/LONGITUDE become Site Latitude/Longitude, and Facility Type is set to Battery unless you pass `--facility-type`. Sites added after the list was sent need a row added before the merge, or their tablet rows are skipped as "No template match".
+Add `--report` to build the V2 report layout instead (only needed to look at the report columns before a merge). `samples/Ovintiv_Template_SAMPLE.xlsx` is a template with 5 fake sites.
 
 ## 4. Tablet results
 
@@ -151,8 +154,8 @@ The merge is not the finished report. Open the saved workbook in Excel and compl
 | `index.html` | The page: three boxes, MERGE, log, status bar. |
 | `worker.js` | Loads Pyodide and openpyxl and runs the merge off the page's main thread. |
 | `flight_report.py` | The Flight Report V2 merge logic from `csvmerge.py`, without the Tk window. Also runs from the command line: `python flight_report.py TEMPLATE.xlsx RESULTS_FOLDER OUTPUT.xlsx` |
-| `samples/` | A sample V2 template (5 obviously fake sites) and a matching sample tablet results file, to try the app or start a new template from. |
-| `tools/make_template.py` | Builds a V2 template from Ovintiv's site list. |
+| `samples/` | A sample template (5 obviously fake sites) and a matching sample tablet results file, to try the app or start a new template from. |
+| `tools/make_template.py` | Makes the monthly tablet template from Ovintiv's site list (`--report` for the V2 report layout). |
 | `desktop/csvmerge.py` | The original desktop app, unchanged. |
 | `tests/` | Builds a sample template and results folder and checks that the web version's output matches `csvmerge.py` cell for cell. |
 
