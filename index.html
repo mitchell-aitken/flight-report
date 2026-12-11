@@ -39,7 +39,7 @@
   h1 { font-size: 22px; text-align: center; margin: 0 0 4px; }
   .boxes {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(2, 1fr);
     gap: 10px;
   }
   @media (max-width: 720px) { .boxes { grid-template-columns: 1fr; } }
@@ -143,12 +143,6 @@
       <button type="button" data-pick="file2">Browse...</button>
       <input type="file" id="file2" webkitdirectory directory multiple>
     </fieldset>
-    <fieldset>
-      <legend>KMZ File (Coordinates)</legend>
-      <div class="picked" id="kmzLabel">No KMZ file selected</div>
-      <button type="button" data-pick="kmz">Browse...</button>
-      <input type="file" id="kmz" accept=".kmz,.kml">
-    </fieldset>
   </div>
 
   <fieldset class="details">
@@ -218,7 +212,7 @@
     return out;
   };
 
-  const state = { template: null, results: null, folderName: null, kmz: null, busy: false };
+  const state = { template: null, results: null, folderName: null, busy: false };
 
   document.querySelectorAll("[data-pick]").forEach((btn) => {
     btn.addEventListener("click", () => $(btn.dataset.pick).click());
@@ -255,16 +249,6 @@
     log(`Results folder selected: ${folder} (${top.length} files)`);
   });
 
-  $("kmz").addEventListener("change", (e) => {
-    const file = e.target.files[0];
-    e.target.value = "";
-    if (!file) return;
-    state.kmz = file;
-    $("kmzLabel").textContent = file.name;
-    $("kmzLabel").classList.add("set");
-    setStatus(`KMZ file selected: ${file.name}`);
-    log(`KMZ file selected: ${file.name}`);
-  });
 
   $("clearLog").addEventListener("click", () => {
     logEl.textContent = "";
@@ -378,19 +362,15 @@
       for (const f of state.results || []) {
         files.push({ name: f.name, data: new Uint8Array(await f.arrayBuffer()) });
       }
-      const kmzData = state.kmz ? new Uint8Array(await state.kmz.arrayBuffer()) : undefined;
       const merged = await ask(
         {
           type: "merge",
           templateName: state.template.name,
           templateData,
           files,
-          kmzSelected: !!state.kmz,
-          kmzName: state.kmz ? state.kmz.name : undefined,
-          kmzData: kmzData,
           details: flightDetails(),
         },
-        [templateData.buffer, ...files.map((f) => f.data.buffer), ...(kmzData ? [kmzData.buffer] : [])]
+        [templateData.buffer, ...files.map((f) => f.data.buffer)]
       );
       if (merged.type === "error") {
         showError(merged.message);

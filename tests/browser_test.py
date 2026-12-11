@@ -71,8 +71,7 @@ with sync_playwright() as p:
     results = os.environ.get("RESULTS", os.path.join(FIXTURES, "results"))
     if results != "none":
         page.set_input_files("#file2", results)
-    page.set_input_files("#kmz", os.path.join(FIXTURES, "template.xlsx"))  # any file; only its name is used
-    page.wait_for_function("document.getElementById('status').textContent.startsWith('KMZ')")
+    page.wait_for_function("document.getElementById('status').textContent.startsWith('Results') || document.getElementById('status').textContent.startsWith('First')")
     page.wait_for_function("!document.getElementById('status').textContent.startsWith('Loading the merge')", timeout=180000)
 
     with page.expect_download(timeout=180000) as dl:

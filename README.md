@@ -10,11 +10,10 @@ The merge code is the same Python as the desktop app (`flight_report.py`, run in
 
 Open the link above in Chrome or Edge (Firefox and Safari work too). The first visit takes a few seconds while the merge engine loads; the status bar says **Ready** when it is done.
 
-The window has three boxes. Only the template is required.
+The window has two boxes. Only the template is required.
 
 - **Flight Report Template (V2).** The Ovintiv Excel template (.xlsx or .xlsm).
 - **Results Folder.** A folder of tablet workbooks for this report. Every date in the folder is included. If the folder is empty (or you skip this box), the template is still saved, with no detections filled in, and the log says so. Only files directly inside the folder are read, not subfolders. Your browser may ask you to confirm that the site can read the folder; it is only read locally.
-- **KMZ File.** Leave this empty. This report does not write KMZ coordinates into the site latitude or longitude.
 
 Under **Flight Details**, enter the technician, wind speed, temperature and weather for the flight, and check the instrument and daily verification answers. They go on every filled row. The page remembers them in your browser for next time, so update them each flight. Anything left blank stays blank, and the log says so.
 

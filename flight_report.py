@@ -920,132 +920,6 @@ class FlightReportV2:
         lowered = {h.strip().lower() for h in headers}
         return not any(h.lower() in lowered for h in cls.V2_MARKER_HEADERS)
 
-    def _legacy_target(self, tmpl_headers, res_header):
-        key = res_header.strip().lower()
-        if key in self.LEGACY_SKIP:
-            return None, None
-        name = self.LEGACY_ALIASES.get(key, res_header)
-        col = self._lookup_header(tmpl_headers, name)
-        if col is None:
-            return None, None
-        for header, idx in tmpl_headers.items():
-            if idx == col:
-                name = header
-        if name in self.FLIGHT_V2_IDENTITY_COLUMNS or name.lower() in self.LEGACY_SKIP:
-            return None, None
-        return col, name
-
-    def _fill_legacy_row(self, ws, tmpl_headers, row_idx, record, source_label, state):
-        """Fill one row of an older template by matching column names."""
-        for res_header, value in record["all_values"].items():
-            col, name = self._legacy_target(tmpl_headers, res_header)
-            if col is None:
-                continue
-            if name.lower() in ("date", "verified date"):
-                parsed = self._parse_result_date(value)
-                if parsed is not None:
-                    value = parsed
-            if name.lower() in ("# of tanks", "# of flares") and isinstance(value, str):
-                if re.fullmatch(r"\s*\d+\s*", value):
-                    value = int(value)
-            written = self._write_flight_v2_cell(ws, row_idx, col, value)
-            if written is None:
-                continue
-            state["columns"].add(name)
-            if isinstance(value, date) and not isinstance(value, datetime):
-                written.number_format = "mm/dd/yyyy"
-            target_url = record["all_links"].get(res_header)
-            if target_url and res_header.strip().upper() in ("PICTURE", "VIDEO"):
-                target_url, problem = self.normalize_media_url(target_url)
-                if problem:
-                    self.log(f"{source_label}: {res_header} link {problem}", "WARNING")
-            if target_url:
-                written.hyperlink = Hyperlink(ref=written.coordinate, target=target_url)
-                written.font = openpyxl.styles.Font(color="0563C1", underline="single")
-            if name.lower() == "time":
-                end_col = self._lookup_header(tmpl_headers, "End Time of Survey")
-                if end_col is not None:
-                    end_value = self._flight_v2_end_time(value)
-                    if end_value is None:
-                        self.log(
-                            f"{source_label} Site # '{record['site_key']}': "
-                            f"could not add 2 minutes to detection time '{value}'. "
-                            "End Time of Survey left blank.",
-                            "WARNING",
-                        )
-                    else:
-                        self._write_flight_v2_cell(ws, row_idx, end_col, end_value)
-
-        pins = state.get("kmz")
-        lat_col = self._lookup_header(tmpl_headers, "Source Latitude")
-        lon_col = self._lookup_header(tmpl_headers, "Source Longitude")
-        raw_pin = None
-        for header, value in record["all_values"].items():
-            if header.strip().lower() == "pin #":
-                raw_pin = value
-        if pins and lat_col and lon_col and raw_pin is not None:
-            pin = self._norm_merge_key(raw_pin)
-            if pin in pins:
-                cur_lat = ws.cell(row_idx, lat_col).value
-                cur_lon = ws.cell(row_idx, lon_col).value
-                if not cur_lat and not cur_lon:
-                    ws.cell(row_idx, lat_col).value = pins[pin]["latitude"]
-                    ws.cell(row_idx, lon_col).value = pins[pin]["longitude"]
-                    state["coords"] += 1
-
-    def parse_kmz_bytes(self, name, data):
-        """Pin number → coordinates from a KMZ or KML file (from csvmerge.py)."""
-        import xml.etree.ElementTree as ET
-        self.log(f"Parsing KMZ file: {name}")
-        pin_coordinates = {}
-        try:
-            if name.lower().endswith(".kmz"):
-                with zipfile.ZipFile(io.BytesIO(data)) as kmz:
-                    kml_file = next((n for n in kmz.namelist() if n.lower().endswith(".kml")), None)
-                    if not kml_file:
-                        self.log("No KML file found in KMZ archive", "ERROR")
-                        return {}
-                    kml_content = kmz.read(kml_file).decode("utf-8")
-            else:
-                kml_content = data.decode("utf-8")
-            root = ET.fromstring(kml_content)
-            ns = {"kml": "http://www.opengis.net/kml/2.2"}
-            placemarks = root.findall(".//kml:Placemark", ns) or root.findall(".//Placemark")
-            self.log(f"Found {len(placemarks)} placemarks in KMZ file")
-            for placemark in placemarks:
-                name_elem = placemark.find(".//kml:name", ns)
-                if name_elem is None:
-                    name_elem = placemark.find(".//name")
-                if name_elem is None or not name_elem.text:
-                    continue
-                label = name_elem.text.strip()
-                pin_match = (re.search(r"My Place (\d+)", label, re.IGNORECASE)
-                             or re.search(r"Pin (\d+)", label, re.IGNORECASE)
-                             or re.search(r"(\d+)", label))
-                if not pin_match:
-                    self.log(f"  Could not extract pin number from: {label}", "WARNING")
-                    continue
-                coord_elem = placemark.find(".//kml:coordinates", ns)
-                if coord_elem is None:
-                    coord_elem = placemark.find(".//coordinates")
-                if coord_elem is None or not coord_elem.text:
-                    self.log(f"  No coordinates found for {label}", "WARNING")
-                    continue
-                parts = coord_elem.text.strip().split(",")
-                if len(parts) >= 2:
-                    try:
-                        pin_coordinates[pin_match.group(1)] = {
-                            "longitude": float(parts[0]), "latitude": float(parts[1]), "name": label,
-                        }
-                    except ValueError as exc:
-                        self.log(f"  Error parsing coordinates for {label}: {exc}", "WARNING")
-            self.log(f"Successfully extracted coordinates for {len(pin_coordinates)} pins")
-        except Exception as exc:
-            self.log(f"Error parsing KMZ file: {exc}", "ERROR")
-            return {}
-        return pin_coordinates
-
-    # Flight details typed on the page → template header.
     FLIGHT_DETAIL_HEADERS = (
         'Was Daily Verification Check Complete?',
         'Monitoring Instrument Used',
@@ -1466,7 +1340,7 @@ class FlightReportV2:
         return "FID" in headers and any(is_site_list_header(h) for h in headers)
 
     # ── Main merge ────────────────────────────────────────────────────
-    def populate(self, template_name, template_bytes, result_files, kmz_selected=False, kmz_name=None, kmz_bytes=None, flight_details=None):
+    def populate(self, template_name, template_bytes, result_files, flight_details=None):
         """Fill the Flight Report V2 template from every results file in a folder.
 
         Returns (workbook, x14_ext, matched). Call save() afterwards with the
@@ -1490,7 +1364,7 @@ class FlightReportV2:
             self.log("Error: Template file is not an Excel file.", "ERROR")
             raise MergeError("The Flight Report template must be an Excel file.")
 
-        # Look at the template first so the log can say what the KMZ is used for.
+        # Look at the template first: a site list is turned into the V2 layout.
         try:
             preloaded = openpyxl.load_workbook(io.BytesIO(template_bytes))
             pre_sheet = self._find_data_sheet(preloaded)
@@ -1522,12 +1396,6 @@ class FlightReportV2:
                 self.log("Not in the site list, left blank: " + ", ".join(missing), "WARNING")
 
         self.log("Date filter is not used. Every date in the results folder is included.")
-
-        if kmz_selected and not legacy:
-            self.log(
-                "Flight Report V2 has no Source Latitude or Source Longitude columns. "
-                "KMZ coordinates are not written into Site Latitude or Site Longitude."
-            )
 
         try:
             self.status("Loading Flight Report template...")
@@ -1567,14 +1435,7 @@ class FlightReportV2:
                 self.log("Error: FID or Facility_ID column missing from template.", "ERROR")
                 raise MergeError("The template must have FID and Facility_ID columns.")
 
-            if legacy:
-                self.log(
-                    "This template uses the tablet column names (Date, Time, Equipment_Type, ...). "
-                    "Columns are filled by matching names; values are copied as written."
-                )
-                dropdowns = {}
-            else:
-                dropdowns = self._load_flight_v2_dropdowns(tmpl_wb)
+            dropdowns = self._load_flight_v2_dropdowns(tmpl_wb)
 
             fac_rows = {}
             fid_rows = {}
@@ -1652,11 +1513,6 @@ class FlightReportV2:
                         return row_idx, identity.get(site_key), key_name
                 return None, identity.get(site_key), key_name
 
-            legacy_state = {"columns": set(), "end_time_missing_logged": False,
-                            "kmz": None, "coords": 0}
-            if legacy and kmz_bytes is not None:
-                legacy_state["kmz"] = self.parse_kmz_bytes(kmz_name or "file.kmz", kmz_bytes)
-
             for record in records:
                 site_key = record["site_key"]
                 source_label = f"{record['source']} row {record['source_row']}"
@@ -1694,16 +1550,6 @@ class FlightReportV2:
                 group = site_groups.setdefault(parent, [])
                 if tmpl_row not in group:
                     group.append(tmpl_row)
-
-                if legacy:
-                    self._fill_legacy_row(tmpl_ws, tmpl_headers, tmpl_row, record, source_label, legacy_state)
-                    matched += 1
-                    if matched <= 5:
-                        self.log(
-                            f"  Populated template row {tmpl_row} from Site # '{site_key}' "
-                            f"using {key_name}"
-                        )
-                    continue
 
                 for res_name, tmpl_name in self.FLIGHT_V2_COLUMN_MAP.items():
                     if tmpl_name == "Component":
@@ -1819,20 +1665,15 @@ class FlightReportV2:
             )
             if appended:
                 self._group_extra_rows(tmpl_ws, keyed_rows, site_groups)
-            if not legacy:
-                self.run_qa(tmpl_ws, tmpl_headers, dropdowns)
-                fixes, issues = self._qa["fixes"], self._qa["issues"]
-                self.log(f"QA checklist: {len(fixes)} fix(es) made, {len(issues)} item(s) to check.")
-                for item in fixes:
-                    self.log(f"  Fixed (checklist #{item['check']}) {item['site']}: {item['text']}")
-                for item in issues:
-                    where = f"row {item['row']} " if item['row'] else ""
-                    self.log(f"  Check (checklist #{item['check']}) {where}{item['site']}: {item['text']}", "WARNING")
+            self.run_qa(tmpl_ws, tmpl_headers, dropdowns)
+            fixes, issues = self._qa["fixes"], self._qa["issues"]
+            self.log(f"QA checklist: {len(fixes)} fix(es) made, {len(issues)} item(s) to check.")
+            for item in fixes:
+                self.log(f"  Fixed (checklist #{item['check']}) {item['site']}: {item['text']}")
+            for item in issues:
+                where = f"row {item['row']} " if item['row'] else ""
+                self.log(f"  Check (checklist #{item['check']}) {where}{item['site']}: {item['text']}", "WARNING")
 
-            if legacy:
-                self.log(f"Columns filled by name: {', '.join(sorted(legacy_state['columns'])) or 'none'}")
-                if kmz_bytes is not None:
-                    self.log(f"Added KMZ coordinates to {legacy_state['coords']} rows")
             if getattr(self, "_links_fixed", 0):
                 self.log(f"Picture/video links changed to start with {self.SHAREPOINT_SITES}: {self._links_fixed}")
             self.log("Populate statistics:")

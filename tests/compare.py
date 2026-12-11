@@ -48,7 +48,7 @@ def run_port():
             files.append((name, f.read()))
     with open(os.path.join(FIXTURES, "template.xlsx"), "rb") as f:
         tb = f.read()
-    wb, ext, matched = app.populate("template.xlsx", tb, files, True)
+    wb, ext, matched = app.populate("template.xlsx", tb, files)
     data = app.save(wb, ext, matched, "original.xlsx")
     out = os.path.join(OUT, "port.xlsx")
     with open(out, "wb") as f:
@@ -112,7 +112,7 @@ for d in diffs[:20]:
 lo, lp = norm_logs(o_logs), norm_logs(p_logs)
 # The original prints "Prompting for output file location..." from inside the merge;
 # in the web app the page logs that line itself, between merge and save.
-lo = [x for x in lo if x[1] != "Prompting for output file location..."]
+lo = [x for x in lo if x[1] != "Prompting for output file location..." and "KMZ" not in str(x[1])]
 lp = [x for x in lp if not x[1].startswith(("Filled report defaults", "Flight details left blank", "Extra leak rows", "Picture/video links", "QA checklist", "  Fixed (checklist", "  Check (checklist"))
       and " link " not in x[1]]
 print("log lines:", len(lo), len(lp), "identical:", lo == lp)
