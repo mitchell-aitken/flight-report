@@ -100,6 +100,23 @@ SITE_LIST_ALIASES = {
     "longitude": "Site Longitude",
     "site longitude": "Site Longitude",
     "facility type": "Facility Type",
+    # Site lists with Facility Name / Route / SLB Inspection Type (December 2026 on).
+    "facility name": "Site Name",
+    "route": "Area",
+    "slb inspection type": "Inspection Type",
+}
+
+# Site-list facility types → Validation spelling.
+FACILITY_TYPE_SYNONYMS = {
+    "tank battery": "Battery",
+    "battery": "Battery",
+    "ctb": "Battery",
+    "central tank battery": "Battery",
+    "well": "Well Site",
+    "wellsite": "Well Site",
+    "well site": "Well Site",
+    "compressor": "Compressor Station",
+    "compressor station": "Compressor Station",
 }
 
 
@@ -163,9 +180,10 @@ def build_v2_template(src, facility_type="Battery"):
     out_row = 2
     sites = 0
     for r in range(2, src.max_row + 1):
-        fid = src.cell(r, src_cols["FID"]).value if "FID" in src_cols else None
+        fid = src.cell(r, src_cols["FID"]).value if "FID" in src_cols else sites + 1
         fac = src.cell(r, src_cols["Facility_ID"]).value if "Facility_ID" in src_cols else None
-        if fid in (None, "") and fac in (None, ""):
+        name = src.cell(r, src_cols["Site Name"]).value if "Site Name" in src_cols else None
+        if fac in (None, "") and name in (None, "") and ("FID" not in src_cols or fid in (None, "")):
             continue
         values = {}
         for header, col in src_cols.items():
@@ -176,7 +194,10 @@ def build_v2_template(src, facility_type="Battery"):
         values["Inspection Type"] = _snap_list(values.get("Inspection Type"), V2_VALIDATION["L"][1])
         if not values.get("Facility Type"):
             values["Facility Type"] = facility_type
+        values["Facility Type"] = FACILITY_TYPE_SYNONYMS.get(_norm(values["Facility Type"]), values["Facility Type"])
         values["Facility Type"] = _snap_list(values["Facility Type"], V2_VALIDATION["B"][1])
+        if "FID" not in src_cols:
+            values["FID"] = fid  # numbered 1, 2, 3 ... in site-list order
         for idx, header in enumerate(V2_HEADERS, 1):
             cell = ws.cell(out_row, idx, values.get(header))
             cell.alignment = center
@@ -194,8 +215,14 @@ def build_v2_template(src, facility_type="Battery"):
         dv.add(f"{letter}2:{letter}1048576")
         ws.add_data_validation(dv)
 
-    missing = [h for h in ("FID", "Facility_ID", "Site Name", "Inspection Type", "Area",
+    missing = [h for h in ("Facility_ID", "Site Name", "Inspection Type", "Area",
                            "Site Latitude", "Site Longitude") if h not in src_cols]
+    if "FID" not in src_cols:
+        missing.insert(0, "FID (numbered 1, 2, 3 ... in site-list order)")
+    if "Facility_ID" in src_cols:
+        for r in range(2, ws.max_row + 1):
+            if ws.cell(r, 2).value in (None, "") and ws.cell(r, 3).value not in (None, ""):
+                missing.append(f"Facility_ID for {ws.cell(r, 3).value} (left blank)")
     return wb, sites, missing
 
 
@@ -1337,7 +1364,9 @@ class FlightReportV2:
         if not hasattr(worksheet, "max_column"):
             return False  # chart sheets
         headers = FlightReportV2._header_map(worksheet)
-        return "FID" in headers and any(is_site_list_header(h) for h in headers)
+        has_fac = any(is_site_list_header(h) for h in headers)
+        has_site = "FID" in headers or any(_norm(h) in ("facility name", "name", "site name") for h in headers)
+        return has_fac and has_site
 
     # ── Main merge ────────────────────────────────────────────────────
     def populate(self, template_name, template_bytes, result_files, flight_details=None):
@@ -1390,10 +1419,10 @@ class FlightReportV2:
             self.log(
                 f"'{template_name}' is a site list, not a V2 template. Built the V2 report layout "
                 f"from its {site_count} sites (Data Collection and Validation sheets, dropdowns). "
-                "Facility Type is set to Battery."
+                "Facility Type is Battery where the list does not give one."
             )
             if missing:
-                self.log("Not in the site list, left blank: " + ", ".join(missing), "WARNING")
+                self.log("Not in the site list: " + ", ".join(missing), "WARNING")
 
         self.log("Date filter is not used. Every date in the results folder is included.")
 

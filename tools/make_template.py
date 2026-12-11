@@ -36,7 +36,7 @@ def main(argv=None):
     out.save(args.output)
     print(f"Wrote {args.output}: {sites} sites from '{sheet.title}'.")
     if missing:
-        print("Not in the site list, left blank: " + ", ".join(missing))
+        print("Not in the site list: " + ", ".join(missing))
 
 
 if __name__ == "__main__":

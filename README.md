@@ -56,7 +56,11 @@ You can also pick the plain site list Ovintiv sends (FID, Facility ID, NAME, FIE
 
 ### Making a template from Ovintiv's site list
 
-Ovintiv sends a plain site list (FID, Facility ID, NAME, FIELD, AREA, LATITUDE, LONGITUDE). The app does this by itself during the merge. To build the template on its own (to look at it or hand-edit it first), run:
+Ovintiv sends a plain site list, in one of two layouts:
+
+- FID, Facility ID, NAME, FIELD, AREA, LATITUDE, LONGITUDE (up to November 2026), or
+- Route, Facility Name, Facility ID, Facility Type, SLB Inspection Type, Latitude, Longitude, ... (December 2026 on). There is no FID, so sites are numbered 1, 2, 3 ... in the order of the list, and the tablet's Site # should use those numbers (or the Facility ID). Route goes into Area, SLB Inspection Type into Inspection Type, and "Tank Battery" becomes "Battery". A site with no Facility ID is kept with that cell blank, and the log names it.
+ The app does this by itself during the merge. To build the template on its own (to look at it or hand-edit it first), run:
 
 ```
 python tools/make_template.py SITE_LIST.xlsx Ovintiv_Template_<Month>_V2.xlsx
