@@ -220,9 +220,12 @@ def build_v2_template(src, facility_type="Battery"):
     if "FID" not in src_cols:
         missing.insert(0, "FID (numbered 1, 2, 3 ... in site-list order)")
     if "Facility_ID" in src_cols:
-        for r in range(2, ws.max_row + 1):
-            if ws.cell(r, 2).value in (None, "") and ws.cell(r, 3).value not in (None, ""):
-                missing.append(f"Facility_ID for {ws.cell(r, 3).value} (left blank)")
+        no_id = [ws.cell(r, 3).value for r in range(2, ws.max_row + 1)
+                 if ws.cell(r, 2).value in (None, "") and ws.cell(r, 3).value not in (None, "")]
+        if no_id and len(no_id) == sites:
+            missing.append("Facility_ID (blank for every site; tablet Site # is matched to FID)")
+        else:
+            missing.extend(f"Facility_ID for {n} (left blank)" for n in no_id)
     return wb, sites, missing
 
 
