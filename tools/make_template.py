@@ -42,7 +42,7 @@ TABLET_WIDTHS = {"B": 25.4, "C": 36.9, "D": 31.4, "E": 21.0, "F": 31.9, "G": 28.
 
 # Site-list header (normalized) → tablet template column.
 SOURCE = {
-    "fid": "FID",
+    "fid": "FID", "site #": "FID", "site no": "FID", "site number": "FID",
     "facility id": "Facility_ID", "facility_id": "Facility_ID", "facilityid": "Facility_ID",
     "name": "NAME", "facility name": "NAME", "site name": "NAME",
     "field": "FIELD", "slb inspection type": "FIELD", "inspection type": "FIELD",
@@ -61,7 +61,12 @@ def find_site_sheet(wb):
     for ws in wb.worksheets:
         if FlightReportV2._has_id_headers(ws):
             return ws
-    raise SystemExit("No sheet has a Facility ID column and FID or a site name in row 1.")
+    # Lists without a Facility ID (for example Site #, Site Name, Latitude, Longitude).
+    for ws in wb.worksheets:
+        heads = {SOURCE.get(norm(c.value)) for c in ws[1]}
+        if "NAME" in heads and ("FID" in heads or "LATITUDE" in heads):
+            return ws
+    raise SystemExit("No sheet has a site name with a Facility ID, FID or Site # in row 1.")
 
 
 def build_tablet_template(src):
@@ -122,8 +127,13 @@ def build_tablet_template(src):
     notes = []
     if "FID" not in cols:
         notes.append("the list has no FID, so sites are numbered 1, 2, 3 ... in list order")
-    if no_id:
+    if "Facility_ID" not in cols:
+        notes.append("the list has no Facility ID column, so Facility_ID is blank for every site")
+    elif no_id:
         notes.append("no Facility ID for: " + ", ".join(str(n) for n in no_id))
+    for name in ("FIELD", "AREA", "COUNTY"):
+        if name not in cols:
+            notes.append(f"the list has no {name} column, so {name} is blank")
     return wb, last - 1, notes
 
 
