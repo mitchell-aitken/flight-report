@@ -25,7 +25,7 @@ Read the on-screen log before you close the page. Click **Save Log** to keep a c
 
 - Reads the first sheet of every .xlsx and .xlsm in the results folder. Excel lock files (`~$...`) are skipped.
 - Matches the tablet Site # to Facility_ID. If that fails, it tries FID. 2, 2.0, and "2" are treated as the same id.
-- Fills the site's existing row with the first leak. Each additional leak at that site is a new row directly under it, with the site's details and formatting, so all of a site's emissions sit together. (In a sheet that has formulas in its data rows, extra rows go at the bottom instead.)
+- Fills the site's existing row with the first leak. Each additional leak at that site is a new row at the bottom of the sheet, with the site's details and formatting, as in the November 2026 final report.
 - Double pins (two sites on one pad): a site with no tablet data within 100 m of a flown site gets that site's data, with Flyover Notes "Same pin <site>"; the flown site gets "(Double pin)".
 - A report built from a site list matches the November 2026 final report: 31 columns starting at Facility_ID (the FID column is used to match Site # and then removed), no highlighted columns, and Number of Tanks / Number of Flares written as text.
 - If the same leak shows up in more than one file, one copy is kept: the row with more filled cells.
