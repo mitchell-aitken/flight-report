@@ -22,6 +22,7 @@ from openpyxl.worksheet.hyperlink import Hyperlink
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.workbook.defined_name import DefinedName
 from openpyxl.worksheet.datavalidation import DataValidation
+from openpyxl.worksheet.cell_range import MultiCellRange
 from openpyxl.utils import get_column_letter
 
 V2_HEADERS = [
@@ -36,16 +37,12 @@ V2_HEADERS = [
     "Temperature (F)", "Weather Conditions",
 ]
 
-V2_WIDTHS = [16.1, 16.1, 27.4, 48.4, 41.4, 24.6, 17.4, 14.4, 19.6, 18.4, 26.9, 17.6, 18.1,
-          14.6, 14.9, 16.4, 30.0, 44.4, 77.6, 25.0, 34.4, 45.6, 21.0, 25.4, 33.6, 47.1,
-          37.0, 27.4, 20.9, 19.6, 22.9, 22.4]
+# FID, then the column widths of the November 2026 final report.
+V2_WIDTHS = [10.0, 28.71, 29.14, 48.43, 26.71, 18.0, 17.43, 14.43, 24.14, 18.43, 26.86, 17.71, 18.14,
+             14.71, 22.71, 16.43, 30.0, 44.43, 76.57, 25.0, 77.29, 45.71, 21.0, 25.43, 39.86, 42.71,
+             37.0, 27.29, 16.14, 19.71, 22.86, 22.29]
 
-# Highlighted columns in the final report.
-V2_YELLOW = {"Any Tank Hatches Fully Open?", "Flare Pilot Lit?",
-          "Are Any Uncontrolled Emissions From Control Devices Visible With The OGI camera?",
-          "Number of Tanks", "Number of Flares", "Image URL", "Video URL",
-          "Monitoring Instrument Used", "Technician Name", "Wind Speed (Knots)",
-          "Temperature (F)", "Weather Conditions"}
+V2_YELLOW = set()  # the November 2026 final report has no highlighted columns
 
 # Validation sheet: column letter → (defined name or None, values). Same as the final report.
 V2_VALIDATION = {
@@ -171,8 +168,6 @@ def build_v2_template(src, facility_type="Battery"):
     for idx, header in enumerate(V2_HEADERS, 1):
         cell = ws.cell(1, idx, header)
         cell.font = Font(name="Calibri", size=11, bold=True)
-        cell.alignment = center
-        cell.border = border
         if header in V2_YELLOW:
             cell.fill = yellow
         ws.column_dimensions[get_column_letter(idx)].width = V2_WIDTHS[idx - 1]
@@ -200,7 +195,6 @@ def build_v2_template(src, facility_type="Battery"):
             values["FID"] = fid  # numbered 1, 2, 3 ... in site-list order
         for idx, header in enumerate(V2_HEADERS, 1):
             cell = ws.cell(out_row, idx, values.get(header))
-            cell.alignment = center
             cell.border = border
             if header in V2_YELLOW:
                 cell.fill = yellow
@@ -1079,7 +1073,7 @@ class FlightReportV2:
                         site_flares = n if site_flares is None else max(site_flares, n)
             for row in rows:
                 if tanks_c is not None and empty(row, tanks_c):
-                    put(row, tanks_c, "Number of Tanks", 0)
+                    put(row, tanks_c, "Number of Tanks", "0")
                 if flares_c is not None and empty(row, flares_c):
                     if site_flares is not None:
                         guess = site_flares
@@ -1087,7 +1081,7 @@ class FlightReportV2:
                         guess = 1  # the notes or tablet say there is a flare
                     else:
                         guess = 0
-                    put(row, flares_c, "Number of Flares", guess)
+                    put(row, flares_c, "Number of Flares", str(guess))
                 flares = self._as_count(ws.cell(row, flares_c).value) if flares_c else None
                 if lit_c is not None:
                     if flares == 0:
@@ -1320,6 +1314,128 @@ class FlightReportV2:
                     if cell.hyperlink and cell.hyperlink.target == target:
                         issue(r, "19", "The same photo link is used on more than one site.")
 
+    # Columns a double-pin site copies from the site it shares a pin with.
+    _PIN_SKIP = ("FID", "Facility_ID", "Site Name", "Inspection Type", "Area", "Site Latitude",
+                 "Site Longitude", "Facility Type", "Image URL", "Video URL", "Flyover Notes")
+
+    def _fill_double_pins(self, ws, headers, max_metres=100.0):
+        """A site with no tablet data next to a flown site (two sites on one pad) gets its data.
+
+        Like the November 2026 report: the copied row's Flyover Notes say
+        "Same pin <site>", and the flown site's say "(Double pin)".
+        """
+        import math
+
+        def col(name):
+            return self._lookup_header(headers, name)
+
+        c_type, c_date, c_lat, c_lon = col("Detection Type"), col("Detection Date"), col("Site Latitude"), col("Site Longitude")
+        c_name, c_notes, c_fid = col("Site Name"), col("Flyover Notes"), col("FID")
+        if None in (c_type, c_lat, c_lon, c_name):
+            return
+
+        def num(v):
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                return None
+
+        def visited(r):
+            return ws.cell(r, c_type).value not in (None, "") or (c_date and ws.cell(r, c_date).value not in (None, ""))
+
+        rows = [r for r in range(2, ws.max_row + 1) if ws.cell(r, c_name).value not in (None, "")]
+        flown = [r for r in rows if visited(r)]
+        seen_sites = set()
+        for r in rows:
+            name = ws.cell(r, c_name).value
+            if name in seen_sites:
+                continue
+            seen_sites.add(name)
+            if any(visited(x) for x in rows if ws.cell(x, c_name).value == name):
+                continue
+            lat, lon = num(ws.cell(r, c_lat).value), num(ws.cell(r, c_lon).value)
+            if lat is None or lon is None:
+                continue
+            best, best_d = None, None
+            for f in flown:
+                flat, flon = num(ws.cell(f, c_lat).value), num(ws.cell(f, c_lon).value)
+                if flat is None or flon is None:
+                    continue
+                d = math.hypot((flat - lat) * 111320.0, (flon - lon) * 111320.0 * math.cos(math.radians(lat)))
+                if best_d is None or d < best_d:
+                    best, best_d = f, d
+            if best is None or best_d > max_metres:
+                continue
+            other = ws.cell(best, c_name).value
+            for header, c in headers.items():
+                if header in self._PIN_SKIP:
+                    continue
+                self._write_flight_v2_cell(ws, r, c, ws.cell(best, c).value)
+            if c_notes:
+                ws.cell(r, c_notes).value = f"Same pin {other}"
+                existing = ws.cell(best, c_notes).value
+                if not existing:
+                    ws.cell(best, c_notes).value = "(Double pin)"
+                elif "double pin" not in str(existing).lower():
+                    ws.cell(best, c_notes).value = f"{existing} (Double pin)"
+            self._qa_add("fixes", ws, headers, r, "double pin",
+                         f"No tablet data; {round(best_d)} m from {other}, so its data was copied (double pin).")
+            flown.append(r)
+
+    def _drop_column(self, ws, header):
+        """Remove one column and keep links, dropdowns, widths and the filter in step."""
+        from openpyxl.utils import get_column_letter, column_index_from_string
+        col = self._lookup_header(self._header_map(ws), header)
+        if col is None:
+            return
+        links = {}
+        for row in ws.iter_rows():
+            for cell in row:
+                if cell.hyperlink and cell.hyperlink.target and cell.column != col:
+                    links[(cell.row, cell.column)] = cell.hyperlink.target
+                    cell.hyperlink = None
+        widths = {}
+        for c in range(1, ws.max_column + 1):
+            dim = ws.column_dimensions.get(get_column_letter(c))
+            if dim is not None and dim.width:
+                widths[c] = dim.width
+        rules = []
+        for dv in ws.data_validations.dataValidation:
+            ranges = []
+            for rng in str(dv.sqref).split():
+                m = re.match(r"([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$", rng)
+                if not m:
+                    continue
+                c1 = column_index_from_string(m.group(1))
+                c2 = column_index_from_string(m.group(3) or m.group(1))
+                if c1 <= col <= c2 and c1 == c2:
+                    continue
+                shift = lambda c: c - 1 if c > col else c
+                a = f"{get_column_letter(shift(c1))}{m.group(2)}"
+                b = f"{get_column_letter(shift(c2))}{m.group(4) or m.group(2)}"
+                ranges.append(a if a == b else f"{a}:{b}")
+            if ranges:
+                rules.append((dv, " ".join(ranges)))
+        ws.data_validations.dataValidation = []
+        ws.delete_cols(col)
+        for dv, sqref in rules:
+            new = DataValidation(type=dv.type, formula1=dv.formula1, formula2=dv.formula2,
+                                 allow_blank=dv.allow_blank, showErrorMessage=dv.showErrorMessage)
+            new.sqref = MultiCellRange(sqref)
+            ws.add_data_validation(new)
+        for (r, c), target in links.items():
+            cell = ws.cell(r, c - 1 if c > col else c)
+            font = copy.copy(cell.font)
+            cell.hyperlink = Hyperlink(ref=cell.coordinate, target=target)
+            cell.font = font
+        for letter in list(ws.column_dimensions.keys()):
+            del ws.column_dimensions[letter]
+        for c, w in widths.items():
+            if c == col:
+                continue
+            ws.column_dimensions[get_column_letter(c - 1 if c > col else c)].width = w
+        ws.auto_filter.ref = f"A1:{get_column_letter(ws.max_column)}{ws.max_row}"
+
     def _group_extra_rows(self, ws, keyed_rows, site_groups):
         """Move each extra leak row directly under its site's row."""
         if not keyed_rows:
@@ -1411,6 +1527,7 @@ class FlightReportV2:
         # Equipment_Type, ...) is turned into the V2 report layout first, so
         # every report comes out like the final report.
         converted = legacy
+        self._converted = converted
         if legacy:
             site_ws = preloaded[pre_sheet]
             built, site_count, missing = build_v2_template(site_ws)
@@ -1696,8 +1813,7 @@ class FlightReportV2:
             self._apply_report_defaults(
                 tmpl_ws, tmpl_headers, dropdowns, site_groups, flight_details or {}
             )
-            if appended:
-                self._group_extra_rows(tmpl_ws, keyed_rows, site_groups)
+            self._fill_double_pins(tmpl_ws, tmpl_headers)
             self.run_qa(tmpl_ws, tmpl_headers, dropdowns)
             fixes, issues = self._qa["fixes"], self._qa["issues"]
             self.log(f"QA checklist: {len(fixes)} fix(es) made, {len(issues)} item(s) to check.")
@@ -1707,6 +1823,8 @@ class FlightReportV2:
                 where = f"row {item['row']} " if item['row'] else ""
                 self.log(f"  Check (checklist #{item['check']}) {where}{item['site']}: {item['text']}", "WARNING")
 
+            if converted:
+                self._drop_column(tmpl_ws, "FID")
             if getattr(self, "_links_fixed", 0):
                 self.log(f"Picture/video links changed to start with {self.SHAREPOINT_SITES}: {self._links_fixed}")
             self.log("Populate statistics:")
