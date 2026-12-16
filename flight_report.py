@@ -981,9 +981,10 @@ class FlightReportV2:
         canonical, status = self._snap_dropdown(value, allowed, {})
         return canonical if status in ("match", "synonym") else None
 
+    _FLARE_WORD = r"(?:flares?|candle\s*sticks?|pilots?)"
     _FLARE_NOT_LIT = re.compile(
-        r"flares?\s*(?:is\s*|are\s*)?(?:not|un)\s*-?\s*lit|\bunlit\b|flares?\s*(?:is\s*|are\s*)?out\b", re.I)
-    _FLARE_LIT = re.compile(r"flares?\s*(?:is\s*|are\s*)?lit", re.I)
+        _FLARE_WORD + r"\s*(?:is\s*|are\s*)?(?:not|un)\s*-?\s*lit|\bunlit\b|" + _FLARE_WORD + r"\s*(?:is\s*|are\s*)?out\b", re.I)
+    _FLARE_LIT = re.compile(_FLARE_WORD + r"\s*(?:is\s*|are\s*)?lit\b", re.I)
 
     def _flare_state_from_notes(self, ws, headers, rows):
         """'Yes' or 'No' when HSE Notes or Flyover Notes say the flare is lit or not."""
@@ -1190,7 +1191,7 @@ class FlightReportV2:
              "jpg", "jpeg", "png", "pic", "pics", "leak", "leaks", "vent", "venting", "hatch", "prv", "video"}
 
     def _tokens(self, text):
-        return {t for t in re.findall(r"[a-z0-9]+", str(text or "").lower())
+        return {t for t in re.findall(r"[a-z]+|[0-9]+", str(text or "").lower())
                 if t not in self._STOP and (len(t) > 2 or t.isdigit())}
 
     def run_qa(self, ws, headers, dropdowns):
