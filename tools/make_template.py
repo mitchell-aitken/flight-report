@@ -26,7 +26,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from flight_report import FlightReportV2, build_v2_template  # noqa: E402
+from flight_report import FlightReportV2, area_from_route, build_v2_template  # noqa: E402
 
 TABLET_HEADERS = [
     "FID", "Facility_ID", "NAME", "FIELD", "COUNTY", "AREA", "LATITUDE", "LONGITUDE",
@@ -104,7 +104,7 @@ def build_tablet_template(src):
             "NAME": get("NAME"),
             "FIELD": get("FIELD"),
             "COUNTY": get("COUNTY"),
-            "AREA": get("AREA"),
+            "AREA": area_from_route(get("AREA")),
             "LATITUDE": get("LATITUDE"),
             "LONGITUDE": get("LONGITUDE"),
         }

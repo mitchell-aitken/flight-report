@@ -103,6 +103,25 @@ SITE_LIST_ALIASES = {
     "slb inspection type": "Inspection Type",
 }
 
+# Ovintiv route codes (December 2026 site list) → the areas used in the reports.
+AREA_BY_ROUTE = (
+    ("east", "EAST - HOWARD/GLASSCOCK"),
+    ("north", "NORTH - MARTIN/ANDREWS"),
+    ("south", "SOUTH - MIDLAND/UPTON"),
+    ("west", "WEST - MARTIN/ANDREW"),
+)
+
+
+def area_from_route(value):
+    """'WT SOUTH RT 01' → 'SOUTH - MIDLAND/UPTON'. Other values are returned unchanged."""
+    if not isinstance(value, str):
+        return value
+    m = re.match(r"^\s*WT\s+(east|north|south|west)\b", value, re.I)
+    if not m:
+        return value
+    return dict(AREA_BY_ROUTE)[m.group(1).lower()]
+
+
 # Site-list facility types → Validation spelling.
 FACILITY_TYPE_SYNONYMS = {
     "tank battery": "Battery",
@@ -187,6 +206,7 @@ def build_v2_template(src, facility_type="Battery"):
                 v = v.strip()
             values[header] = v
         values["Inspection Type"] = _snap_list(values.get("Inspection Type"), V2_VALIDATION["L"][1])
+        values["Area"] = area_from_route(values.get("Area"))
         if not values.get("Facility Type"):
             values["Facility Type"] = facility_type
         values["Facility Type"] = FACILITY_TYPE_SYNONYMS.get(_norm(values["Facility Type"]), values["Facility Type"])

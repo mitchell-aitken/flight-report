@@ -63,7 +63,7 @@ The monthly template is the file the tablet starts from: one sheet, Data Collect
 Ovintiv sends the site list in one of two layouts:
 
 - FID, Facility ID, NAME, FIELD, AREA, LATITUDE, LONGITUDE (up to November 2026), or
-- Route, Facility Name, Facility ID, Facility Type, SLB Inspection Type, Latitude, Longitude, ... (December 2026 on). There is no FID, so sites are numbered 1, 2, 3 ... in the order of the list. Route goes into AREA and SLB Inspection Type into FIELD. A site with no Facility ID is kept with that cell blank.
+- Route, Facility Name, Facility ID, Facility Type, SLB Inspection Type, Latitude, Longitude, ... (December 2026 on). There is no FID, so sites are numbered 1, 2, 3 ... in the order of the list. Route becomes AREA as its area name (WT EAST → EAST - HOWARD/GLASSCOCK, WT NORTH → NORTH - MARTIN/ANDREWS, WT SOUTH → SOUTH - MIDLAND/UPTON, WT WEST → WEST - MARTIN/ANDREW) and SLB Inspection Type goes into FIELD. A site with no Facility ID is kept with that cell blank.
 
 Make the template with:
 
