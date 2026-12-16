@@ -1833,6 +1833,8 @@ class FlightReportV2:
             self._apply_report_defaults(
                 tmpl_ws, tmpl_headers, dropdowns, site_groups, flight_details or {}
             )
+            if appended:
+                self._group_extra_rows(tmpl_ws, keyed_rows, site_groups)
             self._fill_double_pins(tmpl_ws, tmpl_headers)
             self.run_qa(tmpl_ws, tmpl_headers, dropdowns)
             fixes, issues = self._qa["fixes"], self._qa["issues"]
