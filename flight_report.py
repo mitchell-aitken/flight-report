@@ -1499,6 +1499,78 @@ class FlightReportV2:
                     cell.hyperlink = Hyperlink(ref=cell.coordinate, target=link)
         self.log("Extra leak rows placed directly under their site.")
 
+    def _legacy_target(self, tmpl_headers, res_header):
+        key = res_header.strip().lower()
+        if key in self.LEGACY_SKIP:
+            return None, None
+        name = self.LEGACY_ALIASES.get(key, res_header)
+        col = self._lookup_header(tmpl_headers, name)
+        if col is None:
+            return None, None
+        for header, idx in tmpl_headers.items():
+            if idx == col:
+                name = header
+        if name in self.FLIGHT_V2_IDENTITY_COLUMNS or name.lower() in self.LEGACY_SKIP:
+            return None, None
+        return col, name
+
+    def _fill_legacy_row(self, ws, tmpl_headers, row_idx, record, source_label, state):
+        """Fill one row of an older template by matching column names."""
+        for res_header, value in record["all_values"].items():
+            col, name = self._legacy_target(tmpl_headers, res_header)
+            if col is None:
+                continue
+            if name.lower() in ("date", "verified date"):
+                parsed = self._parse_result_date(value)
+                if parsed is not None:
+                    value = parsed
+            if name.lower() == "emission classification" and isinstance(value, str):
+                value = {"leak": "Leak", "vent": "Vent", "no emission": "No Emission",
+                         "maintenance": "Maintenance"}.get(self._collapse_text(value).lower(), value)
+            if name.lower() in ("# of tanks", "# of flares") and isinstance(value, str):
+                if re.fullmatch(r"\s*\d+\s*", value):
+                    value = int(value)
+            written = self._write_flight_v2_cell(ws, row_idx, col, value)
+            if written is None:
+                continue
+            state["columns"].add(name)
+            if isinstance(value, date) and not isinstance(value, datetime):
+                written.number_format = "mm/dd/yyyy"
+            target_url = record["all_links"].get(res_header)
+            if target_url and res_header.strip().upper() in ("PICTURE", "VIDEO"):
+                target_url, problem = self.normalize_media_url(target_url)
+                if problem:
+                    self.log(f"{source_label}: {res_header} link {problem}", "WARNING")
+            if target_url:
+                written.hyperlink = Hyperlink(ref=written.coordinate, target=target_url)
+                written.font = openpyxl.styles.Font(color="0563C1", underline="single")
+            if name.lower() == "time":
+                end_col = self._lookup_header(tmpl_headers, "End Time of Survey")
+                if end_col is not None:
+                    end_value = self._flight_v2_end_time(value)
+                    if end_value is None:
+                        self.log(
+                            f"{source_label} Site # '{record['site_key']}': "
+                            f"could not add 2 minutes to detection time '{value}'. "
+                            "End Time of Survey left blank.",
+                            "WARNING",
+                        )
+                    else:
+                        self._write_flight_v2_cell(ws, row_idx, end_col, end_value)
+
+    def _basic_counts(self, ws, headers, site_groups):
+        """Basic report: blank # of Tanks / # of Flares on filled rows become 0."""
+        cols = [self._lookup_header(headers, h) for h in ("# of Tanks", "# of Flares")]
+        changed = 0
+        for rows in site_groups.values():
+            for row in rows:
+                for c in cols:
+                    if c and ws.cell(row, c).value in (None, ""):
+                        if self._write_flight_v2_cell(ws, row, c, 0) is not None:
+                            changed += 1
+        if changed:
+            self.log(f"Blank # of Tanks / # of Flares set to 0: {changed}")
+
     @staticmethod
     def _has_id_headers(worksheet):
         if not hasattr(worksheet, "max_column"):
@@ -1509,7 +1581,7 @@ class FlightReportV2:
         return has_fac and has_site
 
     # ── Main merge ────────────────────────────────────────────────────
-    def populate(self, template_name, template_bytes, result_files, flight_details=None):
+    def populate(self, template_name, template_bytes, result_files, flight_details=None, report_type="advanced"):
         """Fill the Flight Report V2 template from every results file in a folder.
 
         Returns (workbook, x14_ext, matched). Call save() afterwards with the
@@ -1546,9 +1618,18 @@ class FlightReportV2:
         # An Ovintiv site list (NAME, FIELD, LATITUDE, ... or Date, Time,
         # Equipment_Type, ...) is turned into the V2 report layout first, so
         # every report comes out like the final report.
-        converted = legacy
+        basic = str(report_type or "").lower() == "basic"
+        if basic and not legacy:
+            self.log("Basic report needs a site template with the tablet column names "
+                     "(FID, NAME, Date, Time, Emission Classification ...). This template is already "
+                     "in the V2 layout, so the Advanced report is made instead.", "WARNING")
+            basic = False
+        if basic:
+            self.log("Basic report: the template's own columns are filled from the tablet by matching "
+                     "column names. Values are copied as written.")
+        converted = legacy and not basic
         self._converted = converted
-        if legacy:
+        if legacy and not basic:
             site_ws = preloaded[pre_sheet]
             built, site_count, missing = build_v2_template(site_ws)
             buffer = io.BytesIO()
@@ -1580,7 +1661,7 @@ class FlightReportV2:
                 x14_ext = None
             if x14_ext:
                 self.log("Captured Flyover Notes dropdown from the template.")
-            elif not converted:
+            elif not converted and not basic:
                 self.log("Flyover Notes extension dropdown was not found in the template.", "WARNING")
 
             self.log(f"Loading template: {template_name}")
@@ -1605,7 +1686,8 @@ class FlightReportV2:
                 self.log("Error: FID or Facility_ID column missing from template.", "ERROR")
                 raise MergeError("The template must have FID and Facility_ID columns.")
 
-            dropdowns = self._load_flight_v2_dropdowns(tmpl_wb)
+            dropdowns = {} if basic else self._load_flight_v2_dropdowns(tmpl_wb)
+            legacy_state = {"columns": set()}
 
             fac_rows = {}
             fid_rows = {}
@@ -1721,6 +1803,13 @@ class FlightReportV2:
                 if tmpl_row not in group:
                     group.append(tmpl_row)
 
+                if basic:
+                    self._fill_legacy_row(tmpl_ws, tmpl_headers, tmpl_row, record, source_label, legacy_state)
+                    matched += 1
+                    if matched <= 5:
+                        self.log(f"  Populated template row {tmpl_row} from Site # '{site_key}' using {key_name}")
+                    continue
+
                 for res_name, tmpl_name in self.FLIGHT_V2_COLUMN_MAP.items():
                     if tmpl_name == "Component":
                         continue
@@ -1830,11 +1919,15 @@ class FlightReportV2:
                         f"using {key_name}"
                     )
 
-            self._apply_report_defaults(
-                tmpl_ws, tmpl_headers, dropdowns, site_groups, flight_details or {}
-            )
-            self._fill_double_pins(tmpl_ws, tmpl_headers)
-            self.run_qa(tmpl_ws, tmpl_headers, dropdowns)
+            if basic:
+                self._basic_counts(tmpl_ws, tmpl_headers, site_groups)
+                self.log("Columns filled by name: " + (", ".join(sorted(legacy_state["columns"])) or "none"))
+            else:
+                self._apply_report_defaults(
+                    tmpl_ws, tmpl_headers, dropdowns, site_groups, flight_details or {}
+                )
+                self._fill_double_pins(tmpl_ws, tmpl_headers)
+                self.run_qa(tmpl_ws, tmpl_headers, dropdowns)
             fixes, issues = self._qa["fixes"], self._qa["issues"]
             self.log(f"QA checklist: {len(fixes)} fix(es) made, {len(issues)} item(s) to check.")
             for item in fixes:

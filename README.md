@@ -15,7 +15,14 @@ The window has two boxes. Only the template is required.
 - **Flight Report Template (V2).** The Ovintiv Excel template (.xlsx or .xlsm).
 - **Results Folder.** A folder of tablet workbooks for this report. Every date in the folder is included. If the folder is empty (or you skip this box), the template is still saved, with no detections filled in, and the log says so. Only files directly inside the folder are read, not subfolders. Your browser may ask you to confirm that the site can read the folder; it is only read locally.
 
-Under **Flight Details**, enter the technician, wind speed, temperature and weather for the flight, and check the instrument and daily verification answers. They go on every filled row. The page remembers them in your browser for next time, so update them each flight. Anything left blank stays blank, and the log says so.
+Pick the **Report Type**:
+
+- **Advanced** (Ovintiv): the full report in Ovintiv's layout (31 columns from Facility_ID, Validation sheet and dropdowns, flare/hatch/uncontrolled-emission answers, flight details, QA checklist checks). Everything below describes this report.
+- **Basic** (for example Hannathon): the site template's own columns (FID, Facility_ID, NAME, FIELD, COUNTY, AREA, LATITUDE, LONGITUDE, Date, Time, Emission Classification ... PICTURE, VIDEO, General Notes) filled from the tablet by matching column names. Values are copied as the tablet wrote them (Tank, Thief Hatch, ...), Date becomes a real date, PICTURE/VIDEO keep their links (in the `https://championx.sharepoint.com/sites/...` form), blank # of Tanks / # of Flares become 0, and extra leak rows go at the bottom. No Validation sheet, flight details or QA checks. Basic needs a site template in the tablet layout; given a V2 template it makes the Advanced report instead.
+
+The page remembers your choice.
+
+Under **Flight Details** (Advanced only), enter the technician, wind speed, temperature and weather for the flight, and check the instrument and daily verification answers. They go on every filled row. The page remembers them in your browser for next time, so update them each flight. Anything left blank stays blank, and the log says so.
 
 Click **MERGE**, then choose a file name. In Chrome and Edge you get a normal Save As window; in other browsers you type a name and the file goes to your Downloads folder. The app saves a separate .xlsx. It does not change the template. Sheet protection is turned off on that saved copy so you can edit it.
 

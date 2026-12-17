@@ -96,6 +96,9 @@
     font: inherit; font-size: 14px; padding: 5px 7px; border-radius: 4px;
     border: 1px solid #666; background: #1e1e1e; color: var(--text);
   }
+  .report-type { display: flex; flex-direction: row; flex-wrap: wrap; gap: 6px 28px; align-items: flex-start; justify-content: flex-start; }
+  .report-type label { font-size: 14px; color: var(--text); cursor: pointer; }
+  .report-type input { margin-right: 6px; }
   .log-box { flex: 1; min-height: 260px; }
   .log-box fieldset { height: 100%; align-items: stretch; }
   #log {
@@ -144,6 +147,12 @@
       <input type="file" id="file2" webkitdirectory directory multiple>
     </fieldset>
   </div>
+
+  <fieldset class="report-type">
+    <legend>Report Type</legend>
+    <label><input type="radio" name="rtype" value="advanced" checked> <b>Advanced</b> (Ovintiv): full report with Ovintiv's columns, dropdowns, flight details and QA checks</label>
+    <label><input type="radio" name="rtype" value="basic"> <b>Basic</b> (e.g. Hannathon): the site template's own columns, filled straight from the tablet</label>
+  </fieldset>
 
   <fieldset class="details">
     <legend>Flight Details (written on every filled row, when the template has these columns)</legend>
@@ -211,6 +220,20 @@
     for (const el of detailInputs) out[el.dataset.col] = el.value.trim();
     return out;
   };
+
+  const reportType = () => (document.querySelector('input[name="rtype"]:checked') || {}).value || "advanced";
+  const detailsBox = document.querySelector(".details");
+  const syncType = () => {
+    detailsBox.style.display = reportType() === "basic" ? "none" : "";
+    try { localStorage.setItem("fr_report_type", reportType()); } catch (e) { /* ignore */ }
+  };
+  try {
+    const savedType = localStorage.getItem("fr_report_type");
+    const radio = savedType && document.querySelector(`input[name="rtype"][value="${savedType}"]`);
+    if (radio) radio.checked = true;
+  } catch (e) { /* storage unavailable */ }
+  document.querySelectorAll('input[name="rtype"]').forEach((r) => r.addEventListener("change", syncType));
+  syncType();
 
   const state = { template: null, results: null, folderName: null, busy: false };
 
@@ -369,6 +392,7 @@
           templateData,
           files,
           details: flightDetails(),
+          reportType: reportType(),
         },
         [templateData.buffer, ...files.map((f) => f.data.buffer)]
       );

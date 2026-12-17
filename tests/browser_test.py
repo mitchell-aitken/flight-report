@@ -67,6 +67,8 @@ with sync_playwright() as p:
     page.click("#merge")
     page.wait_for_timeout(300)
 
+    if os.environ.get("REPORT") == "basic":
+        page.check('input[name="rtype"][value="basic"]')
     page.set_input_files("#file1", os.path.join(FIXTURES, "template.xlsx"))
     results = os.environ.get("RESULTS", os.path.join(FIXTURES, "results"))
     if results != "none":
