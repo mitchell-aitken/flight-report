@@ -1558,6 +1558,30 @@ class FlightReportV2:
                     else:
                         self._write_flight_v2_cell(ws, row_idx, end_col, end_value)
 
+    def _drop_unused_columns(self, ws):
+        """Basic report: remove columns that are empty on every row, and Facility_ID when it only repeats FID."""
+        headers = self._header_map(ws)
+        last = ws.max_row
+        drop = []
+        for name, col in headers.items():
+            values = [ws.cell(r, col).value for r in range(2, last + 1)]
+            if all(v in (None, "") for v in values):
+                drop.append(name)
+        fid, fac = headers.get("FID"), headers.get("Facility_ID")
+        if fid and fac and "Facility_ID" not in drop and all(
+                self._norm_merge_key(ws.cell(r, fid).value) == self._norm_merge_key(ws.cell(r, fac).value)
+                for r in range(2, last + 1)):
+            drop.append("Facility_ID")
+        for name in drop:
+            self._drop_column(ws, name)
+        if drop:
+            self.log("Removed empty or repeated columns: " + ", ".join(drop))
+        from openpyxl.utils import get_column_letter
+        for c in range(1, ws.max_column + 1):
+            longest = max(len(str(ws.cell(r, c).value)) for r in range(1, ws.max_row + 1)
+                          if ws.cell(r, c).value not in (None, ""))
+            ws.column_dimensions[get_column_letter(c)].width = max(10, min(55, longest + 3))
+
     def _basic_counts(self, ws, headers, site_groups):
         """Basic report: blank # of Tanks / # of Flares on filled rows become 0."""
         cols = [self._lookup_header(headers, h) for h in ("# of Tanks", "# of Flares")]
@@ -1922,6 +1946,7 @@ class FlightReportV2:
             if basic:
                 self._basic_counts(tmpl_ws, tmpl_headers, site_groups)
                 self.log("Columns filled by name: " + (", ".join(sorted(legacy_state["columns"])) or "none"))
+                self._drop_unused_columns(tmpl_ws)
             else:
                 self._apply_report_defaults(
                     tmpl_ws, tmpl_headers, dropdowns, site_groups, flight_details or {}
